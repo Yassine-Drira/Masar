@@ -1,8 +1,8 @@
-"""Silent Desktop Fast-Launcher and local repo-scanner server for MapGraph Studio.
+"""Silent Desktop Fast-Launcher and local repo-scanner server for Masar.
 
-1. Checks if the local MapGraph server is healthy on 127.0.0.1:4179/api/health.
+1. Checks if the local Masar server is healthy on 127.0.1.79:4179/api/health.
 2. If not, starts this script in --serve mode silently in the background.
-3. Opens MapGraph Studio as a standalone app window (Edge/Chrome --app) or browser.
+3. Opens Masar as a standalone app window (Edge/Chrome --app) or browser.
 """
 
 from __future__ import annotations

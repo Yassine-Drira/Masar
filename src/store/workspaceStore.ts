@@ -22,7 +22,8 @@ export interface WorkspaceLibraryState {
   maps: SavedMindmap[];
 }
 
-const LIBRARY_STORAGE_KEY = 'mapgraph_studio_library_v2';
+const LIBRARY_STORAGE_KEY = 'masar_studio_library_v1';
+const PREV_LIBRARY_STORAGE_KEY = 'mapgraph_studio_library_v2';
 const LEGACY_STORAGE_KEY = 'mapgraph_studio_workspace_v1';
 
 export function createMindmapRecord(params: {
@@ -71,7 +72,8 @@ export function getDefaultLibrary(): WorkspaceLibraryState {
 
 export function loadWorkspaceLibrary(): WorkspaceLibraryState {
   try {
-    const raw = localStorage.getItem(LIBRARY_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(LIBRARY_STORAGE_KEY) || localStorage.getItem(PREV_LIBRARY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<WorkspaceLibraryState>;
       if (Array.isArray(parsed.maps) && parsed.maps.length > 0) {

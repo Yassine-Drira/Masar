@@ -23,4 +23,6 @@ __pycache__/
 # Temporary screenshots / local exports
 *.local.html
 *.local.canvas
+exports/
+*.mp4
 

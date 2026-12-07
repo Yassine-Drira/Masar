@@ -2,16 +2,16 @@
 name: map-graph
 description: >-
   Transform any raw text, notes, codebase tree, documentation, or conversation
-  context into valid, deterministic MapGraph Studio input syntax (ASCII tree,
+  context into valid, deterministic Masar input syntax (ASCII tree,
   Markdown outline, or indented DSL), and optionally validate or export it to
-  interactive HTML, Obsidian Canvas, Mermaid, SVG, or JSON via the MapGraph CLI.
-  Use whenever the user asks to "map graph", "convert to mapgraph", "visualize
-  as a graph/mindmap", or structure context for MapGraph Studio.
+  interactive HTML, Obsidian Canvas, Mermaid, SVG, or JSON via the Masar CLI.
+  Use whenever the user asks to "map graph", "convert to masar", "visualize
+  as a graph/mindmap", or structure context for Masar.
 ---
 
-# Map Graph Skill
+# Masar Graph Skill
 
-Converts any unstructured text, codebase context, or hierarchical idea into clean, deterministic input for **MapGraph Studio**.
+Converts any unstructured text, codebase context, or hierarchical idea into clean, deterministic input for **Masar**.
 
 ## 1. Choose the Target Format
 
@@ -49,12 +49,12 @@ For before/after conversion templates, read [examples.md](./examples/examples.md
 1. **Transform** the user's text or context into the chosen format, ensuring:
    - Unique, clear labels for any node referenced by `-> Target` or `[[Target]]`.
    - Clean, balanced depth (typically 3–5 levels).
-2. **Validate with the MapGraph CLI** (whenever writing a file or verifying cross-links):
+2. **Validate with the Masar CLI** (whenever writing a file or verifying cross-links):
    ```bash
    node dist-cli/cli.mjs "<input-file>" --to json --out "<temp.json>"
    ```
    Confirm:
-   - `[MapGraph] Converted <N> nodes (<K> cross-links, format=...)` prints with expected counts.
+   - `[Masar] Converted <N> nodes (<K> cross-links, format=...)` prints with expected counts.
    - All intended cross-links resolved (`crossLinks` count matches expected links; check `diagnostics` if unsure).
 3. **Optional Visual Export** (if the user wants a ready-to-open graph or Obsidian/Notion export):
    - `--to html` (interactive pan/zoom HTML)
@@ -62,4 +62,4 @@ For before/after conversion templates, read [examples.md](./examples/examples.md
    - `--to mermaid` (Notion/GitHub `.mmd`)
    - `--to svg` / `--to md`
    - `--layout mindmap | radial | hierarchy`
-4. **Deliver**: Return the formatted MapGraph text in a fenced code block (ready to paste into MapGraph Studio's **Source Text** tab) and/or link any generated `.txt`, `.html`, or `.canvas` files.
+4. **Deliver**: Return the formatted Masar text in a fenced code block (ready to paste into Masar's **Source Text** tab) and/or link any generated `.txt`, `.html`, or `.canvas` files.

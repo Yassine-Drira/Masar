@@ -407,7 +407,7 @@ function openWithApp(
   }
   if (appId === 'terminal') {
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', 'MapGraph Terminal', 'powershell.exe', '-NoExit'], {
+      spawn('cmd.exe', ['/c', 'start', 'Masar Terminal', 'powershell.exe', '-NoExit'], {
         cwd: folder,
         detached: true,
         stdio: 'ignore',
@@ -433,7 +433,7 @@ function openWithApp(
 
 function localRepoPlugin(): Plugin {
   return {
-    name: 'mapgraph-local-repo-api',
+    name: 'masar-local-repo-api',
     configureServer(server) {
       server.middlewares.use('/api/check-path', (req, res) => {
         if (req.method !== 'POST') {

@@ -307,7 +307,7 @@ export function App() {
         const msg = err instanceof Error ? err.message : 'Open failed';
         if (msg.toLowerCase().includes('failed to fetch')) {
           showToast(
-            'Local launcher offline on 127.0.1.79:4179 — reopen MapGraph Studio shortcut to launch Terminal/IDE',
+            'Local launcher offline on 127.0.1.79:4179 — reopen the Masar shortcut to launch Terminal/IDE',
             true
           );
         } else {
@@ -1085,8 +1085,8 @@ export function App() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, paddingRight: 4 }}>
             <BrandLogo size={28} />
             <div>
-              <div style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.1 }}>MapGraph</div>
-              <div style={{ fontSize: 9.5, color: theme.textMuted }}>CRUD Pro Studio</div>
+              <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.1, letterSpacing: '-0.02em' }}>Masar</div>
+              <div style={{ fontSize: 9.5, color: theme.textMuted }}>Open-Source Graph Studio</div>
             </div>
           </div>
 

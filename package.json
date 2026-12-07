@@ -1,12 +1,12 @@
 {
-  "name": "mapgraph-studio",
+  "name": "masar",
   "version": "1.0.0",
-  "description": "Deterministic text-to-graph studio and local repository architecture visualizer with Obsidian Canvas, Notion, Mermaid, SVG, and interactive HTML exports.",
+  "description": "Masar — Open-source deterministic text-to-graph studio, visual workspace, and local repository architecture visualizer.",
   "license": "MIT",
   "author": "Yassine Drira",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Yassine-Drira/MapGraph.git"
+    "url": "https://github.com/Yassine-Drira/Masar.git"
   },
   "keywords": [
     "mindmap",

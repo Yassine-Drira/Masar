@@ -82,7 +82,7 @@ function scanRepoDir(repoDir: string, maxFiles = 400): RepoFileEntry[] {
 
 function printUsage(): void {
   console.log(`
-MapGraph CLI — Universal Deterministic Text & Repo Architecture Converter
+Masar CLI — Universal Deterministic Text & Repo Architecture Converter
 
 Usage:
   node dist-cli/cli.mjs <input-file> [options]
@@ -204,7 +204,7 @@ function main(): void {
 
   fs.writeFileSync(finalOut, output, 'utf8');
   console.log(
-    `[MapGraph] Converted ${graph.stats.totalNodes} nodes (${graph.stats.crossLinkCount} cross-links, format=${graph.detectedFormat}) -> ${finalOut}`
+    `[Masar] Converted ${graph.stats.totalNodes} nodes (${graph.stats.crossLinkCount} cross-links, format=${graph.detectedFormat}) -> ${finalOut}`
   );
 }
 

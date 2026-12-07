@@ -253,7 +253,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           const pngUrl = canvas.toDataURL('image/png');
           const a = document.createElement('a');
           a.href = pngUrl;
-          a.download = `mapgraph-region-${Date.now()}.png`;
+          a.download = `masar-region-${Date.now()}.png`;
           a.click();
         }
         URL.revokeObjectURL(url);

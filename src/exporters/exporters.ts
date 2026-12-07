@@ -214,14 +214,14 @@ export function exportToInteractiveHTML(
 ): string {
   const svg = exportToSVG(graph, layout, theme, { showCrossLinks: true, showMnemonics: true })
     .replace(/^<\?xml[^>]*\?>\s*/i, '');
-  const title = escapeXml(graph.nodes[graph.rootIds[0]]?.label ?? 'MapGraph');
+  const title = escapeXml(graph.nodes[graph.rootIds[0]]?.label ?? 'Masar');
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>${title} — MapGraph Interactive Export</title>
+  <title>${title} — Masar Interactive Export</title>
   <style>
     * { box-sizing: border-box; }
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: ${theme.canvasBg}; color: ${theme.textPrimary}; font-family: Inter, system-ui, sans-serif; }

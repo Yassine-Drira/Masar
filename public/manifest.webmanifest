@@ -1,19 +1,19 @@
 {
-  "name": "MapGraph Studio",
-  "short_name": "MapGraph",
+  "name": "Masar Studio",
+  "short_name": "Masar",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b1120",
   "theme_color": "#12141a",
   "icons": [
     {
-      "src": "/mapgraph-logo.png?v=3",
+      "src": "/masar-logo.png?v=4",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "/mapgraph-logo.svg?v=3",
+      "src": "/masar-logo.svg?v=4",
       "sizes": "any",
       "type": "image/svg+xml"
     }

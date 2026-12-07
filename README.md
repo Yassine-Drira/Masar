@@ -1,8 +1,8 @@
 <div align="center">
-  <img src="public/mapgraph-logo.png" alt="MapGraph Studio Logo" width="110" />
-  <h1>MapGraph Studio</h1>
+  <img src="public/masar-logo.png" alt="Masar Logo" width="110" />
+  <h1>Masar</h1>
   <p>
-    Turn plain structured text or any local repository into a deterministic, color-coded graph for navigation, architecture analysis, and active recall.
+    Open-source deterministic knowledge graph, codebase architecture visualizer, and active-recall studio.
   </p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
@@ -14,31 +14,31 @@
 
 <br />
 
-<img src="docs/screenshots/studio-mindmap.png" alt="MapGraph Studio Mindmap View" width="100%" />
+<img src="docs/screenshots/studio-mindmap.png" alt="Masar Mindmap View" width="100%" />
 
 ## Overview
 
-Most diagramming tools break when your notes or folder trees grow, or they rely on non-deterministic layouts that jump around on every edit. **MapGraph Studio** parses ASCII trees, Markdown outlines, and indented lists into stable node IDs, branch color families, and collision-free coordinates.
+Most diagramming tools break when your notes or folder trees grow, or they rely on non-deterministic layouts that jump around on every edit. **Masar** parses ASCII trees, Markdown outlines, and indented lists into stable node IDs, branch color families, and zero-overlap coordinates across hundreds of nodes.
 
-It runs completely locally—either in the browser, as a standalone desktop window launcher, or from the command line—and exports directly to **Obsidian Canvas**, **Notion / Mermaid**, **SVG**, **PNG**, and self-contained **HTML**.
+It runs completely locally—in the browser, as a standalone desktop window launcher, or from the CLI—and exports directly to **PDF**, **Obsidian Canvas**, **Notion / Mermaid**, **SVG**, **PNG**, and self-contained **HTML**.
 
 ---
 
 ## Key Features
 
 - **Universal Deterministic Parser**: Auto-detects ASCII box-drawing trees (`├──`, `└──`, `│`), Markdown (`#`, `-`, `- [x]`, `[[WikiLinks]]`), and indented outlines. Identical input always produces identical node IDs, mnemonic indices (`1.2.3`), and layouts.
-- **Three Zero-Overlap Layouts**: Switch between **Mindmap** (left-to-right), **Radial** (orbital map), and **Hierarchy** (top-down) with bounding-box collision avoidance.
-- **Visual Editing & Two-Way Sync**: Add children (`Tab`), add siblings (`Enter`), edit notes, switch node types (`topic`, `folder`, `task`), assign colors (`!cyan`..`!orange`), and wire cross-links (`->`) directly from the canvas or inspector.
+- **Seven Layout Engines**: Switch seamlessly between structured **Mindmap**, **Radial**, **Hierarchy**, and interactive physics-driven **Galaxy**, **Orbit**, **Nebula**, and **Clusters** spaces.
+- **Visual Multi-Root Canvas & Two-Way Sync**: Create disconnected roots on the same canvas, attach/detach branches freely, edit notes inline, paste screenshots (`Ctrl+V`) into node documentation, and export polished PDFs.
 - **Active Recall (Memory Mode)**: Blur labels past a chosen depth (`L1+`, `L2+`, `L3+`) and click or press `Space` to reveal nodes as you test your memory.
-- **Local Repo Architecture Analyzer (`Repo AI`)**: Point to any local directory to scan tech stacks, filter build noise (`node_modules`, `.git`, `dist`), extract exported symbols, flag high fan-in `[hub]` files, and draw real import `->` dependencies.
-- **AI Skill Included**: Copy the built-in `map-graph` skill prompt from the **Syntax** dialog (or use `.agents/skills/map-graph/SKILL.md`) to convert unstructured notes into valid MapGraph text.
+- **Local Repo Architecture Analyzer (`Repo AI`)**: Point to any local directory to scan tech stacks, filter build noise (`node_modules`, `.git`, `dist`), extract exported symbols, flag high fan-in `[hub]` files, draw real import `->` dependencies, and open files/folders directly in Antigravity, VS Code, Cursor, PyCharm, Obsidian, or Terminal.
+- **AI Skill Included**: Copy the built-in `masar-graph` skill prompt from the **Syntax** dialog (or use `.agents/skills/map-graph/SKILL.md`) to convert unstructured notes into valid Masar text.
 
 <br />
 
 <details>
 <summary><strong>Preview: Local Repo Architecture Output (SVG / Mindmap)</strong></summary>
 <br />
-<img src="docs/screenshots/repo-architecture.png" alt="MapGraph Local Repo Architecture Analysis" width="100%" />
+<img src="docs/screenshots/repo-architecture.png" alt="Masar Local Repo Architecture Analysis" width="100%" />
 </details>
 
 ---
@@ -52,11 +52,15 @@ It runs completely locally—either in the browser, as a standalone desktop wind
 ### Run Locally
 
 ```bash
-git clone https://github.com/Yassine-Drira/MapGraph.git
-cd MapGraph
+git clone https://github.com/Yassine-Drira/Masar.git
+cd Masar
 npm install
 npm run dev
 ```
+
+## Contributing
+
+Contributions, layout ideas, parser adapters, and bug reports are welcome! Open an issue or pull request on [GitHub](https://github.com/Yassine-Drira/Masar).
 
 ### Build Production Bundle & CLI
 

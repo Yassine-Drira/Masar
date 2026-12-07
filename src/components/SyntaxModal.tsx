@@ -9,15 +9,15 @@ interface SyntaxModalProps {
 }
 
 const MAP_GRAPH_SKILL_PROMPT = `---
-name: map-graph
+name: masar-graph
 description: >-
   Transform any raw text, notes, codebase tree, documentation, or conversation
-  context into valid, deterministic MapGraph Studio input syntax.
+  context into valid, deterministic Masar Studio input syntax.
 ---
 
-# Map Graph Skill — Universal Input Transformer
+# Masar Graph Skill — Universal Input Transformer
 
-Convert the user's raw text or context into **valid, deterministic MapGraph Studio syntax**.
+Convert the user's raw text or context into **valid, deterministic Masar Studio syntax**.
 
 ## 1. Pick One Format (Never Mix Formats)
 - **ASCII Tree** (\`├──\`, \`└──\`, \`│\`): best for folder trees, codebases, inventories.
@@ -38,7 +38,7 @@ Convert the user's raw text or context into **valid, deterministic MapGraph Stud
 5. **Clean Depth Steps**: Increase indentation by exactly +1 per child level. Never start a comment line with \`#\` in ASCII/Indented mode.
 
 ## 3. Output Format
-Return ONLY the formatted MapGraph text inside a single fenced code block ready to paste into MapGraph Studio.`;
+Return ONLY the formatted graph text inside a single fenced code block ready to paste into Masar.`;
 
 export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose }) => {
   const [tab, setTab] = useState<'syntax' | 'skill'>('syntax');
@@ -190,7 +190,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
         {tab === 'syntax' ? (
           <div style={{ padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <p style={{ margin: 0, fontSize: 13, color: theme.textSecondary, lineHeight: 1.55 }}>
-              MapGraph Studio deterministically compiles any structured text into identical node IDs,
+              Masar deterministically compiles any structured text into identical node IDs,
               mnemonic indices, branch colors, and layout coordinates every single time.
             </p>
 
@@ -259,8 +259,8 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
             >
               <span style={{ fontSize: 12.5, color: theme.textSecondary, lineHeight: 1.45 }}>
                 Copy this skill prompt into any AI assistant (or use your installed{' '}
-                <code>map-graph</code> skill) to convert raw notes, codebases, or docs into MapGraph
-                Studio syntax.
+                <code>masar-graph</code> skill) to convert raw notes, codebases, or docs into Masar
+                syntax.
               </span>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
