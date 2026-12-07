@@ -437,20 +437,25 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     setTransformSmooth({ x: nextX, y: nextY, scale: nextScale });
   }, [layout, setTransformSmooth, viewport.height, viewport.width]);
 
-  // Fit on initial mount or explicit fit request
+  // Fit on initial mount or explicit fit request (never re-trigger on hover/selection callback changes)
   const hasFittedOnce = useRef(false);
+  const lastHandledFitNonce = useRef(0);
+  const fitToScreenRef = useRef(fitToScreen);
+  fitToScreenRef.current = fitToScreen;
+
   useEffect(() => {
     if (!hasFittedOnce.current && viewport.width > 100) {
       hasFittedOnce.current = true;
-      fitToScreen();
+      fitToScreenRef.current();
     }
-  }, [fitToScreen, viewport.width]);
+  }, [viewport.width]);
 
   useEffect(() => {
-    if (fitRequestNonce > 0) {
-      fitToScreen();
+    if (fitRequestNonce > 0 && fitRequestNonce !== lastHandledFitNonce.current) {
+      lastHandledFitNonce.current = fitRequestNonce;
+      fitToScreenRef.current();
     }
-  }, [fitRequestNonce, fitToScreen]);
+  }, [fitRequestNonce]);
 
   // Center on requested node
   useEffect(() => {
@@ -636,7 +641,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           left: 0,
           top: 0,
           transformOrigin: '0 0',
-          transform: `translate3d(${committedTransform.x}px, ${committedTransform.y}px, 0) scale(${committedTransform.scale})`,
+          transform: `translate3d(${liveTransform.current.x}px, ${liveTransform.current.y}px, 0) scale(${liveTransform.current.scale})`,
           willChange: 'transform',
           pointerEvents: isPanningUI ? 'none' : 'auto',
         }}
