@@ -5,6 +5,7 @@
     Open-source deterministic knowledge graph, codebase architecture visualizer, and active-recall studio.
   </p>
   <p>
+    <a href="https://github.com/Yassine-Drira/Masar/actions/workflows/ci.yml"><img src="https://github.com/Yassine-Drira/Masar/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License" /></a>
     <img src="https://img.shields.io/badge/TypeScript-5.6-3178c6" alt="TypeScript" />
     <img src="https://img.shields.io/badge/React-18-149eca" alt="React 18" />
@@ -27,8 +28,8 @@ It runs completely locally—in the browser, as a standalone desktop window laun
 ## Key Features
 
 - **Universal Deterministic Parser**: Auto-detects ASCII box-drawing trees (`├──`, `└──`, `│`), Markdown (`#`, `-`, `- [x]`, `[[WikiLinks]]`), and indented outlines. Identical input always produces identical node IDs, mnemonic indices (`1.2.3`), and layouts.
-- **Seven Layout Engines**: Switch seamlessly between structured **Mindmap**, **Radial**, **Hierarchy**, and interactive physics-driven **Galaxy**, **Orbit**, **Nebula**, and **Clusters** spaces.
-- **Visual Multi-Root Canvas & Two-Way Sync**: Create disconnected roots on the same canvas, attach/detach branches freely, edit notes inline, paste screenshots (`Ctrl+V`) into node documentation, and export polished PDFs.
+- **Four Layout Engines**: Switch seamlessly between collision-free deterministic **Mindmap**, **Radial**, and **Hierarchy** layouts, or interact with live **Galaxy Physics** (`d3-force` + quadtree with tunable Repel, Link Distance, and Center Gravity).
+- **Visual Multi-Root Canvas & Two-Way Sync**: Create independent roots on the same canvas, attach/detach branches freely, edit notes inline, paste screenshots (`Ctrl+V`) into node documentation, and export print-ready PDFs.
 - **Active Recall (Memory Mode)**: Blur labels past a chosen depth (`L1+`, `L2+`, `L3+`) and click or press `Space` to reveal nodes as you test your memory.
 - **Local Repo Architecture Analyzer (`Repo AI`)**: Point to any local directory to scan tech stacks, filter build noise (`node_modules`, `.git`, `dist`), extract exported symbols, flag high fan-in `[hub]` files, draw real import `->` dependencies, and open files/folders directly in Antigravity, VS Code, Cursor, PyCharm, Obsidian, or Terminal.
 - **AI Skill Included**: Copy the built-in `masar-graph` skill prompt from the **Syntax** dialog (or use `.agents/skills/map-graph/SKILL.md`) to convert unstructured notes into valid Masar text.
@@ -36,9 +37,16 @@ It runs completely locally—in the browser, as a standalone desktop window laun
 <br />
 
 <details>
-<summary><strong>Preview: Local Repo Architecture Output (SVG / Mindmap)</strong></summary>
+<summary><strong>Preview: 230+ Node Radial Architecture, Galaxy Physics &amp; Live Docs + PDF Export</strong></summary>
 <br />
-<img src="docs/screenshots/repo-architecture.png" alt="Masar Local Repo Architecture Analysis" width="100%" />
+<p><strong>Large-Scale Radial Architecture</strong></p>
+<img src="docs/screenshots/repo-architecture.png" alt="Masar Large-Scale Radial Architecture" width="100%" />
+<br /><br />
+<p><strong>Free-Space Galaxy Physics</strong></p>
+<img src="docs/screenshots/galaxy-physics.png" alt="Masar Galaxy Physics Mode" width="100%" />
+<br /><br />
+<p><strong>Obsidian-Style Live Docs, Inline Ctrl+V Diagrams &amp; PDF Export</strong></p>
+<img src="docs/screenshots/live-doc-pdf.png" alt="Masar Live Document and PDF Export" width="100%" />
 </details>
 
 ---
@@ -58,9 +66,19 @@ npm install
 npm run dev
 ```
 
+## Architecture
+
+| Module | Role |
+| :--- | :--- |
+| `src/parser/` | Universal AST parser & bidirectional text serializer (`universalParser.ts`, `graphSerializer.ts`) |
+| `src/layout/` | Collision-free Mindmap/Radial/Hierarchy algorithms & `d3-force` Galaxy simulation |
+| `src/analyzer/` | Repository dependency scanner (`repoAnalyzer.ts`) & hub/BFS path insights (`graphInsights.ts`) |
+| `src/exporters/` | Self-contained HTML, Obsidian JSON Canvas, Mermaid, Markdown, SVG & canonical JSON |
+| `src/utils/` | File tree scaffolding & inline-image Markdown/PDF renderer (`markdownDoc.ts`) |
+
 ## Contributing
 
-Contributions, layout ideas, parser adapters, and bug reports are welcome! Open an issue or pull request on [GitHub](https://github.com/Yassine-Drira/Masar).
+Contributions, layout ideas, parser adapters, and bug reports are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) or open an issue / pull request on [GitHub](https://github.com/Yassine-Drira/Masar).
 
 ### Build Production Bundle & CLI
 

@@ -1,9 +1,10 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "module": "NodeNext",
-    "moduleResolution": "NodeNext",
-    "outDir": "dist-cli",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "rootDir": "src",
     "strict": true,
     "skipLibCheck": true,
@@ -11,9 +12,11 @@
   },
   "include": [
     "src/cli.ts",
+    "src/analyzer/repoAnalyzer.ts",
     "src/types/graph.ts",
     "src/parser/universalParser.ts",
     "src/layout/deterministicLayout.ts",
+    "src/layout/galaxySimulation.ts",
     "src/themes/palettes.ts",
     "src/exporters/exporters.ts"
   ]

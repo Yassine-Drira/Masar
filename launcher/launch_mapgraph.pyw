@@ -242,7 +242,7 @@ def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> 
     if candidate.exists():
         return candidate
 
-    # Expected non-synthetic segments from node_path so sibling repos (e.g. carryover vs Nasij) never cross-match
+    # Expected non-synthetic segments from node_path so sibling repos (e.g. sibling-a vs sibling-b) never cross-match
     raw_parts = [p for p in node_path[1:] if p not in SYNTHETIC_LAYERS]
     expected_segs: list[str] = []
     for part in raw_parts[:-1]:

@@ -94,7 +94,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   if (!isOpen) return null;
 
-  const rootName = (graph.nodes[graph.rootIds[0]]?.label || 'mapgraph')
+  const rootName = (graph.nodes[graph.rootIds[0]]?.label || 'masar')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '');
@@ -106,7 +106,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${rootName || 'mapgraph'}.${meta.ext}`;
+    a.download = `${rootName || 'masar'}.${meta.ext}`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -128,7 +128,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         const pngUrl = canvas.toDataURL('image/png');
         const a = document.createElement('a');
         a.href = pngUrl;
-        a.download = `${rootName || 'mapgraph'}.png`;
+        a.download = `${rootName || 'masar'}.png`;
         a.click();
       }
       URL.revokeObjectURL(url);

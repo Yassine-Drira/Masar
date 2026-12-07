@@ -1,4 +1,4 @@
-# MapGraph Universal Syntax Specification (UMAP)
+# Masar Universal Syntax Specification (UMAP)
 
 Reference specification aligned with `src/parser/universalParser.ts`.
 

@@ -1,11 +1,11 @@
-# Map Graph Skill — Transformation Examples
+# Masar Graph Skill — Transformation Examples
 
-## Example 1: Messy Study / Lecture Context -> Markdown MapGraph
+## Example 1: Messy Study / Lecture Context -> Markdown Masar
 
 **Input Context:**
 > Today we covered Distributed Systems. CAP theorem says you pick 2 of Consistency, Availability, Partition Tolerance. Raft handles consensus via Leader Election and Log Replication. Also remember our API Gateway project uses Raft for config state, and PgBouncer pools Postgres connections (already done).
 
-**Valid MapGraph Output:**
+**Valid Masar Output:**
 ```markdown
 # Distributed Systems & Architecture
 ## Core Theory !cyan @exam
@@ -23,12 +23,12 @@
 
 ---
 
-## Example 2: Directory / Project Context -> ASCII Tree MapGraph
+## Example 2: Directory / Project Context -> ASCII Tree Masar
 
 **Input Context:**
 > Monorepo `acme-app` has `apps/web` (Next.js frontend, calls `packages/api-client`), `apps/admin`, `packages/ui`, `packages/api-client`, and `infra/docker-compose.yml`.
 
-**Valid MapGraph Output:**
+**Valid Masar Output:**
 ```text
 acme-app/ (Monorepo Workspace)
 ├── apps/ !cyan
@@ -45,7 +45,7 @@ acme-app/ (Monorepo Workspace)
 
 ## Example 3: Fast Concept / Memorization Map -> Indented Universal DSL
 
-**Valid MapGraph Output:**
+**Valid Masar Output:**
 ```text
 Clean Architecture [Memory Map] :: 4 concentric dependency rings
   01_Entities !cyan @core

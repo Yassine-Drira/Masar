@@ -133,7 +133,7 @@ function main(): void {
 
   let rawText = '';
   let baseDir = process.cwd();
-  let baseName = 'mapgraph';
+  let baseName = 'masar';
 
   if (repoPath) {
     const resolvedRepo = path.resolve(repoPath);
