@@ -232,6 +232,128 @@ function resolveNodeDiskPath(rootPath: string, nodePath: string[], label: string
   throw new Error(`Path not found under ${base}: ${path.relative(base, target)}`);
 }
 
+function extractVerifyRelSegments(samplePaths: string[][]): string[][] {
+  const rels: string[][] = [];
+  for (const nodePath of samplePaths) {
+    if (!nodePath || nodePath.length <= 1) continue;
+    let rawParts = nodePath.slice(1);
+    if (rawParts.length > 0 && SYNTHETIC_LAYERS.has(rawParts[0])) {
+      rawParts = rawParts.slice(1);
+    }
+    const segs: string[] = [];
+    let valid = true;
+    for (const part of rawParts) {
+      for (const rawSeg of String(part).replace(/\\/g, '/').split('/')) {
+        const seg = rawSeg.trim();
+        if (!seg || seg === '.') continue;
+        if (seg === '..' || (process.platform === 'win32' && /[<>:"|?*]/.test(seg))) {
+          valid = false;
+          break;
+        }
+        segs.push(seg);
+      }
+      if (!valid) break;
+    }
+    if (valid && segs.length > 0) rels.push(segs);
+  }
+  return rels;
+}
+
+function candidateMatchesRoot(
+  candidate: string,
+  rootLower: string,
+  verifyRels: string[][],
+  isPriority: boolean
+): boolean {
+  try {
+    if (!fs.statSync(candidate).isDirectory()) return false;
+  } catch {
+    return false;
+  }
+  if (path.basename(candidate).toLowerCase() === rootLower) {
+    if (verifyRels.length === 0) return true;
+    return verifyRels.some((segs) => fs.existsSync(path.join(candidate, ...segs)));
+  }
+  if (isPriority) {
+    return verifyRels.some((segs) => segs.length >= 2 && fs.existsSync(path.join(candidate, ...segs)));
+  }
+  return false;
+}
+
+function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | null {
+  const clean = rootLabel.trim().replace(/[\\/]+$/, '');
+  if (!clean || clean === 'Empty Map') return null;
+  const rootLower = clean.toLowerCase();
+  const verifyRels = extractVerifyRelSegments(samplePaths);
+
+  const cwd = process.cwd();
+  const home = os.homedir();
+  const priorityCandidates = [
+    cwd,
+    path.dirname(cwd),
+    path.dirname(path.dirname(cwd)),
+    path.join(home, 'Desktop'),
+    path.join(home, 'Documents'),
+    path.join(home, 'Projects'),
+    path.join(home, 'Downloads'),
+    home,
+  ];
+  const seen = new Set<string>();
+  const uniquePriority: string[] = [];
+  for (const p of priorityCandidates) {
+    const rp = path.resolve(p);
+    const key = rp.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniquePriority.push(rp);
+    }
+  }
+  for (const cand of uniquePriority) {
+    if (candidateMatchesRoot(cand, rootLower, verifyRels, true)) return cand;
+  }
+
+  const queue: Array<{ dir: string; depth: number }> = [];
+  for (const sb of [
+    path.dirname(path.dirname(cwd)),
+    path.join(home, 'Desktop'),
+    path.join(home, 'Documents'),
+    home,
+  ]) {
+    try {
+      const r = path.resolve(sb);
+      if (fs.statSync(r).isDirectory()) queue.push({ dir: r, depth: 0 });
+    } catch {
+      // ignore
+    }
+  }
+  let checked = 0;
+  let idx = 0;
+  while (idx < queue.length && checked < 600) {
+    const { dir, depth } = queue[idx++];
+    if (depth >= 3) continue;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || IGNORED_DIRS.has(entry.name)) {
+          continue;
+        }
+        checked++;
+        const full = path.join(dir, entry.name);
+        const key = full.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          if (candidateMatchesRoot(full, rootLower, verifyRels, false)) return full;
+        }
+        if (depth + 1 < 3) queue.push({ dir: full, depth: depth + 1 });
+        if (checked >= 600) break;
+      }
+    } catch {
+      // ignore permission errors
+    }
+  }
+  return null;
+}
+
 function openWithApp(appId: string, target: string): string {
   const apps = new Map(detectInstalledApps().map((a) => [a.id, a]));
   const stat = fs.statSync(target);
@@ -364,6 +486,32 @@ function localRepoPlugin(): Plugin {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');
         res.end(JSON.stringify({ apps: detectInstalledApps(), platform: os.platform() }));
+      });
+
+      server.middlewares.use('/api/auto-detect-root', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as { rootLabel?: string; samplePaths?: string[][] };
+            const detected = autoDetectRoot(
+              String(p.rootLabel ?? ''),
+              Array.isArray(p.samplePaths) ? p.samplePaths : []
+            );
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ found: Boolean(detected), rootPath: detected ?? '' }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Auto-detect failed' }));
+          }
+        });
       });
 
       server.middlewares.use('/api/open-with', (req, res) => {

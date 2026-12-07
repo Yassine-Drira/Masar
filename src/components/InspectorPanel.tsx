@@ -48,6 +48,7 @@ interface InspectorPanelProps {
   baseFolder?: string;
   onSetBaseFolder: (folder: string) => void;
   onPickBaseFolder: () => void;
+  onAutoDetectBaseFolder: () => void;
   onOpenWith: (appId: string, nodeId: string) => void;
   onCreateOnDisk: (nodeId: string) => Promise<boolean>;
   diskRefreshTick?: number;
@@ -80,6 +81,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   baseFolder,
   onSetBaseFolder,
   onPickBaseFolder,
+  onAutoDetectBaseFolder,
   onOpenWith,
   onCreateOnDisk,
   diskRefreshTick = 0,
@@ -243,7 +245,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     : quickSanitized;
 
   const copyPath = () => {
-    navigator.clipboard?.writeText(fullPath).catch(() => {});
+    navigator.clipboard?.writeText(diskStatus.resolvedPath || fullPath).catch(() => {});
   };
 
   const commitLabel = () => {
@@ -818,27 +820,68 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 </span>
               )}
             </span>
-            <button
-              type="button"
-              onClick={onPickBaseFolder}
-              title="Link local base folder for this map"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceBg,
-                color: theme.textSecondary,
-                borderRadius: 6,
-                padding: '2px 7px',
-                fontSize: 10.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <FolderOpen size={11} />
-              <span>{baseFolder ? 'Change Root' : 'Link Folder'}</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              {!baseFolder && (
+                <button
+                  type="button"
+                  onClick={onAutoDetectBaseFolder}
+                  title="Auto-detect matching folder on disk"
+                  style={{
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    backgroundColor: theme.surfaceBg,
+                    color: '#22d3ee',
+                    borderRadius: 6,
+                    padding: '2px 7px',
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Auto
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onPickBaseFolder}
+                title="Link local base folder for this map"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.textSecondary,
+                  borderRadius: 6,
+                  padding: '2px 7px',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <FolderOpen size={11} />
+                <span>{baseFolder ? 'Change' : 'Link Folder'}</span>
+              </button>
+              {baseFolder && (
+                <button
+                  type="button"
+                  onClick={() => onSetBaseFolder('')}
+                  title="Unlink base folder"
+                  style={{
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    backgroundColor: theme.surfaceBg,
+                    color: theme.textMuted,
+                    borderRadius: 6,
+                    padding: '2px 5px',
+                    fontSize: 10.5,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              )}
+            </div>
           </div>
 
           {!baseFolder ? (
@@ -1125,12 +1168,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 wordBreak: 'break-all',
               }}
             >
-              {fullPath}
+              {diskStatus.resolvedPath || fullPath}
             </code>
             <button
               type="button"
               onClick={copyPath}
-              title="Copy path"
+              title={diskStatus.resolvedPath ? 'Copy full disk path' : 'Copy deterministic path'}
               style={{
                 background: 'transparent',
                 border: 'none',

@@ -260,6 +260,132 @@ def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> 
     raise ValueError(f"Path not found under {base}: {candidate.relative_to(base)}")
 
 
+def _extract_verify_rel_segments(sample_paths: list[list[str]]) -> list[list[str]]:
+    rels: list[list[str]] = []
+    for node_path in sample_paths:
+        if not node_path or len(node_path) <= 1:
+            continue
+        raw_parts = list(node_path[1:])
+        if raw_parts and raw_parts[0] in SYNTHETIC_LAYERS:
+            raw_parts = raw_parts[1:]
+        segs: list[str] = []
+        valid = True
+        for part in raw_parts:
+            for seg in str(part).replace("\\", "/").split("/"):
+                seg = seg.strip()
+                if not seg or seg == ".":
+                    continue
+                if seg == ".." or (os.name == "nt" and any(ch in seg for ch in '<>:"|?*')):
+                    valid = False
+                    break
+                segs.append(seg)
+            if not valid:
+                break
+        if valid and segs:
+            rels.append(segs)
+    return rels
+
+
+def _candidate_matches(candidate: Path, root_lower: str, verify_rels: list[list[str]], is_priority: bool) -> bool:
+    if not candidate.is_dir():
+        return False
+    name_matches = candidate.name.lower() == root_lower
+    if name_matches:
+        if not verify_rels:
+            return True
+        for segs in verify_rels:
+            if candidate.joinpath(*segs).exists():
+                return True
+        # If none of the multi-segment sample files matched, fall back only if 1-segment match exists
+        return False
+    if is_priority:
+        for segs in verify_rels:
+            if len(segs) >= 2 and candidate.joinpath(*segs).exists():
+                return True
+    return False
+
+
+def auto_detect_root(root_label: str, sample_paths: list[list[str]]) -> str | None:
+    clean_label = root_label.strip().rstrip("/\\")
+    if not clean_label or clean_label == "Empty Map":
+        return None
+    root_lower = clean_label.lower()
+    verify_rels = _extract_verify_rel_segments(sample_paths)
+
+    home = Path.home()
+    priority_roots = [
+        ROOT_DIR,
+        ROOT_DIR.parent,
+        ROOT_DIR.parent.parent,
+        Path.cwd(),
+        home / "Desktop",
+        home / "Documents",
+        home / "Projects",
+        home / "Downloads",
+        home,
+    ]
+    seen: set[str] = set()
+    unique_priority: list[Path] = []
+    for p in priority_roots:
+        try:
+            rp = p.resolve()
+        except OSError:
+            continue
+        key = str(rp).lower()
+        if key not in seen and rp.is_dir():
+            seen.add(key)
+            unique_priority.append(rp)
+
+    for cand in unique_priority:
+        if _candidate_matches(cand, root_lower, verify_rels, is_priority=True):
+            return str(cand)
+
+    # Bounded BFS up to depth 3 inside user Desktop/Documents/workspace parents (max 600 dirs)
+    search_bases = [
+        ROOT_DIR.parent.parent,
+        home / "Desktop",
+        home / "Documents",
+        home,
+    ]
+    queue: list[tuple[Path, int]] = []
+    for sb in search_bases:
+        try:
+            rsb = sb.resolve()
+            if rsb.is_dir():
+                queue.append((rsb, 0))
+        except OSError:
+            pass
+
+    checked = 0
+    idx = 0
+    while idx < len(queue) and checked < 600:
+        cur, depth = queue[idx]
+        idx += 1
+        if depth >= 3:
+            continue
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                    if entry.name.startswith(".") or entry.name in IGNORED_DIRS:
+                        continue
+                    checked += 1
+                    cp = Path(entry.path)
+                    key = str(cp).lower()
+                    if key not in seen:
+                        seen.add(key)
+                        if _candidate_matches(cp, root_lower, verify_rels, is_priority=False):
+                            return str(cp)
+                    if depth + 1 < 3:
+                        queue.append((cp, depth + 1))
+                    if checked >= 600:
+                        break
+        except OSError:
+            continue
+    return None
+
+
 def open_with_installed_app(app_id: str, target: Path) -> str:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
     apps = {a["id"]: a for a in detect_installed_apps()}
@@ -409,6 +535,17 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                         "isDir": intended.is_dir() if intended.exists() else False,
                     },
                 )
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/auto-detect-root":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_label = str(data.get("rootLabel", ""))
+                sample_paths = data.get("samplePaths", [])
+                detected = auto_detect_root(root_label, sample_paths if isinstance(sample_paths, list) else [])
+                self._send_json(200, {"found": bool(detected), "rootPath": detected or ""})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

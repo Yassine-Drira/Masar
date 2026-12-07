@@ -73,6 +73,8 @@ export function App() {
   const undoStack = useRef<string[]>([]);
   const redoStack = useRef<string[]>([]);
   const [, setHistoryTick] = useState(0);
+  const autoDetectAttempted = useRef<Set<string>>(new Set());
+  const dismissedAutoDetect = useRef<Set<string>>(new Set());
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -190,13 +192,65 @@ export function App() {
       if (!resp.ok) throw new Error('Folder picker requires local launcher/dev server');
       const data = (await resp.json()) as { path?: string };
       if (data.path) {
+        dismissedAutoDetect.current.delete(activeMap.id);
         updateActiveMap({ rootPath: data.path });
         showToast(`Base folder linked: ${data.path}`);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Could not open folder picker', true);
     }
-  }, [showToast, updateActiveMap]);
+  }, [activeMap.id, showToast, updateActiveMap]);
+
+  const handleAutoDetectBaseFolder = useCallback(
+    async (manual = true) => {
+      const rootNode = graph.nodes[graph.rootIds[0]];
+      const rootLabel = rootNode?.label ?? '';
+      if (!rootLabel) return;
+      const samplePaths: string[][] = [];
+      if (selectedId && graph.nodes[selectedId] && graph.nodes[selectedId].depth >= 1) {
+        samplePaths.push(graph.nodes[selectedId].path);
+      }
+      for (const id of graph.orderedNodeIds) {
+        const n = graph.nodes[id];
+        if (n && n.depth >= 1 && (n.kind === 'file' || samplePaths.length < 6)) {
+          samplePaths.push(n.path);
+          if (samplePaths.length >= 6) break;
+        }
+      }
+      try {
+        const resp = await fetch('/api/auto-detect-root', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rootLabel, samplePaths }),
+        });
+        if (!resp.ok) {
+          if (manual) showToast('Auto-detect requires local launcher/dev server', true);
+          return;
+        }
+        const data = (await resp.json()) as { found?: boolean; rootPath?: string };
+        if (data.found && data.rootPath) {
+          dismissedAutoDetect.current.delete(activeMap.id);
+          updateActiveMap({ rootPath: data.rootPath });
+          showToast(`Auto-linked root: ${data.rootPath}`);
+        } else if (manual) {
+          showToast(`No local folder matched "${rootLabel}" — use Link Folder`, true);
+        }
+      } catch {
+        if (manual) showToast('Auto-detect unavailable offline', true);
+      }
+    },
+    [activeMap.id, graph.nodes, graph.orderedNodeIds, graph.rootIds, selectedId, showToast, updateActiveMap]
+  );
+
+  // Automatically detect base folder when selecting a node on an unlinked map
+  useEffect(() => {
+    if (!selectedId || activeMap.rootPath || dismissedAutoDetect.current.has(activeMap.id)) return;
+    const rootLabel = graph.nodes[graph.rootIds[0]]?.label ?? '';
+    const attemptKey = `${activeMap.id}::${rootLabel}`;
+    if (autoDetectAttempted.current.has(attemptKey)) return;
+    autoDetectAttempted.current.add(attemptKey);
+    void handleAutoDetectBaseFolder(false);
+  }, [activeMap.id, activeMap.rootPath, graph.nodes, graph.rootIds, handleAutoDetectBaseFolder, selectedId]);
 
   const handleOpenWith = useCallback(
     async (appId: string, nodeId: string) => {
@@ -1600,8 +1654,17 @@ export function App() {
             onDuplicate={handleDuplicate}
             installedApps={installedApps}
             baseFolder={activeMap.rootPath}
-            onSetBaseFolder={(folder) => updateActiveMap({ rootPath: folder.trim() || undefined })}
+            onSetBaseFolder={(folder) => {
+              const trimmed = folder.trim() || undefined;
+              if (!trimmed) {
+                dismissedAutoDetect.current.add(activeMap.id);
+              } else {
+                dismissedAutoDetect.current.delete(activeMap.id);
+              }
+              updateActiveMap({ rootPath: trimmed });
+            }}
             onPickBaseFolder={handlePickBaseFolder}
+            onAutoDetectBaseFolder={() => void handleAutoDetectBaseFolder(true)}
             onOpenWith={handleOpenWith}
             onCreateOnDisk={handleCreateOnDisk}
             diskRefreshTick={diskRefreshTick}
@@ -1688,6 +1751,30 @@ export function App() {
 
           // Progressive auto-collapse on large repo maps (> 220 nodes) for instant legibility
           const parsed = parseTextToGraph(mapText, 'indented');
+          if (!rootPath) {
+            const samplePaths = parsed.orderedNodeIds
+              .map((id) => parsed.nodes[id])
+              .filter((n) => n && n.depth >= 1)
+              .slice(0, 6)
+              .map((n) => n.path);
+            fetch('/api/auto-detect-root', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ rootLabel: repoName, samplePaths }),
+            })
+              .then((r) => (r.ok ? r.json() : null))
+              .then((d: { found?: boolean; rootPath?: string } | null) => {
+                if (d?.found && d.rootPath) {
+                  setLibrary((prev) => ({
+                    ...prev,
+                    maps: prev.maps.map((m) =>
+                      m.id === created.id ? { ...m, rootPath: d.rootPath } : m
+                    ),
+                  }));
+                }
+              })
+              .catch(() => {});
+          }
           if (parsed.stats.totalNodes > 220) {
             const nextCollapsed = new Set<string>();
             for (const id of parsed.orderedNodeIds) {
