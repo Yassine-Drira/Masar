@@ -175,11 +175,12 @@ export function exportToSVG(
       const noteColor = isRoot ? '#cbd5e1' : theme.textMuted;
       const accentColor = palette.accent;
 
-      const labelText = escapeXml(
+      const rawLbl =
         (showMnemonics && n.depth > 0 ? `${n.mnemonicIndex} ` : '') +
-          n.label +
-          (n.kind === 'folder' ? '/' : '')
-      );
+        n.label +
+        (n.kind === 'folder' ? '/' : '');
+      const clippedLbl = rawLbl.length > 38 ? `${rawLbl.slice(0, 37)}…` : rawLbl;
+      const labelText = escapeXml(clippedLbl);
       const noteText = n.note ? escapeXml(n.note.slice(0, 44)) : '';
       const labelY = n.note ? pos.y + pos.height / 2 - 4 : pos.y + pos.height / 2 + 4;
 
@@ -211,7 +212,8 @@ export function exportToInteractiveHTML(
   layout: GraphLayout,
   theme: StudioTheme
 ): string {
-  const svg = exportToSVG(graph, layout, theme, { showCrossLinks: true, showMnemonics: true });
+  const svg = exportToSVG(graph, layout, theme, { showCrossLinks: true, showMnemonics: true })
+    .replace(/^<\?xml[^>]*\?>\s*/i, '');
   const title = escapeXml(graph.nodes[graph.rootIds[0]]?.label ?? 'MapGraph');
 
   return `<!doctype html>

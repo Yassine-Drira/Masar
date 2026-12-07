@@ -70,7 +70,8 @@ const MD_HEADING_RE = /^(#{1,6})\s+(.+)$/;
 const LIST_ITEM_RE = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[([ xX])\]\s+)?(.+)$/;
 
 export function detectInputFormat(text: string): Exclude<InputFormat, 'auto'> {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const clean = text.replace(/^\uFEFF/, '');
+  const lines = clean.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) return 'indented';
 
   let asciiCount = 0;
@@ -428,9 +429,10 @@ export function parseTextToGraph(
   inputText: string,
   format: InputFormat = 'auto'
 ): MapGraph {
+  const cleanInput = inputText.replace(/^\uFEFF/, '');
   const diagnostics: ParseDiagnostic[] = [];
-  const lines = inputText.split(/\r?\n/);
-  const resolvedFormat = format === 'auto' ? detectInputFormat(inputText) : format;
+  const lines = cleanInput.split(/\r?\n/);
+  const resolvedFormat = format === 'auto' ? detectInputFormat(cleanInput) : format;
 
   let parsedLines: RawParsedLine[];
   if (resolvedFormat === 'ascii-tree') {

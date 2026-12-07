@@ -185,7 +185,11 @@ function computeHierarchyLayout(
   measureSubtree(rootId);
 
   const depthY: Record<number, number> = { 0: 0 };
-  const maxDepth = Math.max(...Object.keys(depthMaxHeight).map(Number));
+  let maxDepth = 0;
+  for (const key of Object.keys(depthMaxHeight)) {
+    const d = Number(key);
+    if (d > maxDepth) maxDepth = d;
+  }
   for (let d = 1; d <= maxDepth; d++) {
     depthY[d] = depthY[d - 1] + (depthMaxHeight[d - 1] ?? 44) + vGap;
   }

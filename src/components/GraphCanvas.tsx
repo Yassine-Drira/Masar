@@ -284,10 +284,10 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       const s = layout.nodes[edge.sourceId];
       const t = layout.nodes[edge.targetId];
       if (!s || !t) return false;
-      const minX = Math.min(s.x, t.x);
-      const maxX = Math.max(s.x + s.width, t.x + t.width);
-      const minY = Math.min(s.y, t.y);
-      const maxY = Math.max(s.y + s.height, t.y + t.height);
+      const minX = Math.min(s.x, t.x) - 120;
+      const maxX = Math.max(s.x + s.width, t.x + t.width) + 120;
+      const minY = Math.min(s.y, t.y) - 120;
+      const maxY = Math.max(s.y + s.height, t.y + t.height) + 120;
       return !(maxX < viewMinX || minX > viewMaxX || maxY < viewMinY || minY > viewMaxY);
     });
   }, [enableCulling, layout.edges, layout.nodes, viewMaxX, viewMaxY, viewMinX, viewMinY]);
