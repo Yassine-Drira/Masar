@@ -457,7 +457,12 @@ function localRepoPlugin(): Plugin {
         req.on('data', (c) => (body += c));
         req.on('end', () => {
           try {
-            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[]; kind?: string };
+            const p = JSON.parse(body || '{}') as {
+              rootPath?: string;
+              nodePath?: string[];
+              kind?: string;
+              content?: string;
+            };
             if (!p.rootPath) {
               res.statusCode = 400;
               res.setHeader('Content-Type', 'application/json');
@@ -469,7 +474,9 @@ function localRepoPlugin(): Plugin {
               fs.mkdirSync(target, { recursive: true });
             } else {
               fs.mkdirSync(path.dirname(target), { recursive: true });
-              if (!fs.existsSync(target)) fs.writeFileSync(target, '', 'utf8');
+              if (!fs.existsSync(target)) {
+                fs.writeFileSync(target, typeof p.content === 'string' ? p.content : '', 'utf8');
+              }
             }
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json');
@@ -478,6 +485,172 @@ function localRepoPlugin(): Plugin {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Create failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/read-file', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[] };
+            if (!p.rootPath) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'No Base Folder linked.' }));
+              return;
+            }
+            const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
+            res.setHeader('Content-Type', 'application/json');
+            if (!fs.existsSync(target)) {
+              res.statusCode = 200;
+              res.end(JSON.stringify({ exists: false, path: target, isBinary: false, content: '', sizeBytes: 0 }));
+              return;
+            }
+            const stat = fs.statSync(target);
+            if (stat.isDirectory()) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: 'Selected node is a folder, not a file.' }));
+              return;
+            }
+            if (stat.size > 2 * 1024 * 1024) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ error: `File too large to edit inline (${stat.size} bytes > 2 MB).` }));
+              return;
+            }
+            const buf = fs.readFileSync(target);
+            const isBinary = buf.subarray(0, 8192).includes(0);
+            if (isBinary) {
+              res.statusCode = 200;
+              res.end(JSON.stringify({ exists: true, path: target, isBinary: true, content: '', sizeBytes: stat.size }));
+              return;
+            }
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                exists: true,
+                path: target,
+                isBinary: false,
+                content: buf.toString('utf8'),
+                sizeBytes: stat.size,
+                modifiedMs: Math.round(stat.mtimeMs),
+              })
+            );
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Read failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/write-file', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as {
+              rootPath?: string;
+              nodePath?: string[];
+              content?: string;
+            };
+            if (!p.rootPath) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'No Base Folder linked.' }));
+              return;
+            }
+            const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
+            if (fs.existsSync(target) && fs.statSync(target).isDirectory()) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Cannot overwrite a folder with file content.' }));
+              return;
+            }
+            fs.mkdirSync(path.dirname(target), { recursive: true });
+            fs.writeFileSync(target, String(p.content ?? ''), 'utf8');
+            const sizeBytes = fs.statSync(target).size;
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, path: target, sizeBytes }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Write failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/scaffold-tree', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as {
+              rootPath?: string;
+              entries?: Array<{
+                nodePath?: string[];
+                kind?: string;
+                content?: string;
+                overwriteExisting?: boolean;
+              }>;
+            };
+            if (!p.rootPath) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'No Base Folder linked.' }));
+              return;
+            }
+            let createdDirs = 0;
+            let createdFiles = 0;
+            let updatedFiles = 0;
+            let skippedExisting = 0;
+            for (const entry of p.entries ?? []) {
+              const { target } = computeIntendedDiskPath(p.rootPath, entry.nodePath ?? []);
+              const kind = entry.kind ?? 'topic';
+              const content = String(entry.content ?? '');
+              if (kind === 'folder' || kind === 'root') {
+                if (!fs.existsSync(target)) {
+                  fs.mkdirSync(target, { recursive: true });
+                  createdDirs++;
+                }
+              } else {
+                if (fs.existsSync(target) && fs.statSync(target).isDirectory()) continue;
+                fs.mkdirSync(path.dirname(target), { recursive: true });
+                if (!fs.existsSync(target)) {
+                  fs.writeFileSync(target, content, 'utf8');
+                  createdFiles++;
+                } else if (entry.overwriteExisting || (fs.statSync(target).size === 0 && content.length > 0)) {
+                  fs.writeFileSync(target, content, 'utf8');
+                  updatedFiles++;
+                } else {
+                  skippedExisting++;
+                }
+              }
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, createdDirs, createdFiles, updatedFiles, skippedExisting }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Scaffold failed' }));
           }
         });
       });

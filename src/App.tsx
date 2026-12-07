@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileEdit,
   Focus,
   FolderGit2,
   FolderOpen,
@@ -23,12 +24,14 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Undo2,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { ExportModal } from './components/ExportModal';
+import { FileEditorModal } from './components/FileEditorModal';
 import { GraphCanvas } from './components/GraphCanvas';
 import { InsightsModal } from './components/InsightsModal';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -57,7 +60,8 @@ import {
   WorkspaceLibraryState,
 } from './store/workspaceStore';
 import { THEMES } from './themes/palettes';
-import { InputFormat, InstalledApp, NodeKind, ThemeId } from './types/graph';
+import { InputFormat, InstalledApp, MapNode, NodeKind, ThemeId } from './types/graph';
+import { buildScaffoldEntries } from './utils/fileScaffold';
 
 const MAX_HISTORY = 60;
 
@@ -111,6 +115,7 @@ export function App() {
     confirmDelete?: boolean;
   } | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [editingFileNodeId, setEditingFileNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
   const [diskRefreshTick, setDiskRefreshTick] = useState(0);
 
@@ -310,6 +315,83 @@ export function App() {
     },
     [activeMap.rootPath, graph.nodes, showToast]
   );
+
+  const handleSaveDraft = useCallback(
+    (nodePathKey: string, content: string) => {
+      updateActiveMap({
+        fileDrafts: {
+          ...(activeMap.fileDrafts ?? {}),
+          [nodePathKey]: content,
+        },
+      });
+    },
+    [activeMap.fileDrafts, updateActiveMap]
+  );
+
+  const handleWriteDisk = useCallback(
+    async (
+      node: MapNode,
+      content: string
+    ): Promise<{ ok: boolean; path?: string; error?: string }> => {
+      if (!activeMap.rootPath) return { ok: false, error: 'No Base Folder linked.' };
+      try {
+        const resp = await fetch('/api/write-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rootPath: activeMap.rootPath,
+            nodePath: node.path,
+            content,
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; path?: string; error?: string };
+        if (!resp.ok || !data.ok) {
+          return { ok: false, error: data.error || 'Could not write file' };
+        }
+        setDiskRefreshTick((t) => t + 1);
+        showToast(`Saved "${node.label}" to disk`);
+        return { ok: true, path: data.path };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : 'Write failed' };
+      }
+    },
+    [activeMap.rootPath, showToast]
+  );
+
+  const handleScaffoldWorkspace = useCallback(async () => {
+    if (!activeMap.rootPath) {
+      showToast('Link a Base Folder first before scaffolding to disk', true);
+      return;
+    }
+    try {
+      const entries = buildScaffoldEntries(graph, activeMap.fileDrafts ?? {}, true);
+      const resp = await fetch('/api/scaffold-tree', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          rootPath: activeMap.rootPath,
+          entries,
+        }),
+      });
+      const data = (await resp.json()) as {
+        ok?: boolean;
+        createdDirs?: number;
+        createdFiles?: number;
+        updatedFiles?: number;
+        skippedExisting?: number;
+        error?: string;
+      };
+      if (!resp.ok || !data.ok) {
+        throw new Error(data.error || 'Scaffold failed');
+      }
+      setDiskRefreshTick((t) => t + 1);
+      showToast(
+        `Built workspace: +${data.createdDirs ?? 0} folders, +${data.createdFiles ?? 0} files (${data.skippedExisting ?? 0} existing kept)`
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Workspace build failed', true);
+    }
+  }, [activeMap.fileDrafts, activeMap.rootPath, graph, showToast]);
 
   const handleUndo = useCallback(() => {
     const prevText = undoStack.current.pop();
@@ -971,6 +1053,7 @@ export function App() {
                 { id: 'mindmap', label: 'Mindmap', icon: <GitFork size={13} /> },
                 { id: 'radial', label: 'Radial', icon: <Orbit size={13} /> },
                 { id: 'hierarchy', label: 'Hierarchy', icon: <Network size={13} /> },
+                { id: 'galaxy', label: 'Galaxy', icon: <Sparkles size={13} /> },
               ] as const
             ).map((m) => (
               <button
@@ -1331,6 +1414,15 @@ export function App() {
             onNodeContextMenu={(nodeId, x, y) => {
               setContextMenu({ nodeId, x, y });
             }}
+            onConnectNodes={(sourceId, targetId) => {
+              handleUpdateNode(sourceId, { addCrossLinkTargetId: targetId });
+              const srcLbl = graph.nodes[sourceId]?.label ?? 'Source';
+              const tgtLbl = graph.nodes[targetId]?.label ?? 'Target';
+              showToast(`Linked "${srcLbl}" -> "${tgtLbl}"`);
+            }}
+            onOpenFileEditor={(nodeId) => {
+              setEditingFileNodeId(nodeId);
+            }}
           />
 
           {/* Right-Click Context Menu for Open With & Quick CRUD */}
@@ -1428,6 +1520,35 @@ export function App() {
               )}
 
               <div style={{ height: 1, backgroundColor: theme.surfaceBorder, margin: '3px 0' }} />
+
+              {graph.nodes[contextMenu.nodeId].kind !== 'folder' &&
+                graph.nodes[contextMenu.nodeId].kind !== 'root' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = contextMenu.nodeId;
+                      setContextMenu(null);
+                      setEditingFileNodeId(id);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: '5px 8px',
+                      borderRadius: 7,
+                      border: 'none',
+                      backgroundColor: 'rgba(34, 211, 238, 0.1)',
+                      color: '#22d3ee',
+                      fontSize: 12,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <FileEdit size={12} />
+                    <span>Open / Edit File Content</span>
+                  </button>
+                )}
 
               <button
                 type="button"
@@ -1667,6 +1788,13 @@ export function App() {
             onAutoDetectBaseFolder={() => void handleAutoDetectBaseFolder(true)}
             onOpenWith={handleOpenWith}
             onCreateOnDisk={handleCreateOnDisk}
+            onOpenFileEditor={(nodeId) => setEditingFileNodeId(nodeId)}
+            onScaffoldWorkspace={handleScaffoldWorkspace}
+            hasDraft={Boolean(
+              selectedId &&
+                graph.nodes[selectedId] &&
+                activeMap.fileDrafts?.[graph.nodes[selectedId].path.join('/')] !== undefined
+            )}
             diskRefreshTick={diskRefreshTick}
           />
         )}
@@ -1797,6 +1925,30 @@ export function App() {
         showMnemonics={showMnemonics}
         isOpen={exportOpen}
         onClose={() => setExportOpen(false)}
+      />
+
+      <FileEditorModal
+        theme={theme}
+        isOpen={Boolean(editingFileNodeId && graph.nodes[editingFileNodeId])}
+        graph={graph}
+        node={editingFileNodeId ? (graph.nodes[editingFileNodeId] ?? null) : null}
+        baseFolder={activeMap.rootPath}
+        draftContent={
+          editingFileNodeId && graph.nodes[editingFileNodeId]
+            ? activeMap.fileDrafts?.[graph.nodes[editingFileNodeId].path.join('/')]
+            : undefined
+        }
+        onClose={() => setEditingFileNodeId(null)}
+        onSaveDraft={handleSaveDraft}
+        onWriteDisk={handleWriteDisk}
+        onAttachDependency={(srcId, tgtId) => {
+          handleUpdateNode(srcId, { addCrossLinkTargetId: tgtId });
+          const tgtLabel = graph.nodes[tgtId]?.label ?? '';
+          if (tgtLabel) showToast(`Attached link -> "${tgtLabel}"`);
+        }}
+        onRemoveDependency={(srcId, linkId) => {
+          handleUpdateNode(srcId, { removeCrossLinkId: linkId });
+        }}
       />
     </div>
   );

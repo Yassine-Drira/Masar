@@ -11,10 +11,12 @@ import {
   CopyPlus,
   ExternalLink,
   Eye,
+  FileEdit,
   FilePlus2,
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderSync,
   Hash,
   Link2,
   Plus,
@@ -51,6 +53,9 @@ interface InspectorPanelProps {
   onAutoDetectBaseFolder: () => void;
   onOpenWith: (appId: string, nodeId: string) => void;
   onCreateOnDisk: (nodeId: string) => Promise<boolean>;
+  onOpenFileEditor: (nodeId: string) => void;
+  onScaffoldWorkspace: () => Promise<void>;
+  hasDraft?: boolean;
   diskRefreshTick?: number;
 }
 
@@ -84,9 +89,13 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onAutoDetectBaseFolder,
   onOpenWith,
   onCreateOnDisk,
+  onOpenFileEditor,
+  onScaffoldWorkspace,
+  hasDraft = false,
   diskRefreshTick = 0,
 }) => {
   const node = graph.nodes[nodeId];
+  const [scaffoldingAll, setScaffoldingAll] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [newTag, setNewTag] = useState('');
@@ -896,6 +905,69 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
             </div>
           )}
+
+          {/* In-App File Content Editor + Workspace Tree Scaffold */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+            {node.kind !== 'folder' && node.kind !== 'root' && (
+              <button
+                type="button"
+                onClick={() => onOpenFileEditor(nodeId)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                  padding: '6px 9px',
+                  borderRadius: 7,
+                  border: '1px solid rgba(34, 211, 238, 0.45)',
+                  backgroundColor: 'rgba(34, 211, 238, 0.12)',
+                  color: '#22d3ee',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <FileEdit size={13} />
+                <span>
+                  {diskStatus.exists
+                    ? 'Edit File Content Inside App'
+                    : hasDraft
+                      ? 'Edit Saved Virtual File Draft'
+                      : 'Write / Edit File Content'}
+                </span>
+              </button>
+            )}
+
+            {baseFolder && (
+              <button
+                type="button"
+                disabled={scaffoldingAll}
+                onClick={async () => {
+                  setScaffoldingAll(true);
+                  await onScaffoldWorkspace();
+                  setScaffoldingAll(false);
+                }}
+                title="Create all planned folders, sub-files & dependencies on disk (existing non-empty files preserved)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 5,
+                  padding: '5px 9px',
+                  borderRadius: 7,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.textSecondary,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: scaffoldingAll ? 'wait' : 'pointer',
+                }}
+              >
+                <FolderSync size={12} style={{ color: '#34d399' }} />
+                <span>{scaffoldingAll ? 'Building Workspace...' : 'Build Full Tree to Disk'}</span>
+              </button>
+            )}
+          </div>
 
           {/* Create Folder/File on Disk if linked to a real Base Folder & not on disk yet */}
           {baseFolder && diskStatus.checked && !diskStatus.exists && (

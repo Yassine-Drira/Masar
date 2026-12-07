@@ -73,7 +73,7 @@ export interface MapGraph {
   diagnostics: ParseDiagnostic[];
 }
 
-export type LayoutMode = 'mindmap' | 'radial' | 'hierarchy';
+export type LayoutMode = 'mindmap' | 'radial' | 'hierarchy' | 'galaxy';
 
 export type ThemeId = 'obsidian-night' | 'notion-paper' | 'nordic-frost' | 'cyber-prism';
 

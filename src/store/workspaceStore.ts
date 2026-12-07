@@ -11,6 +11,7 @@ export interface SavedMindmap {
   themeId: ThemeId;
   rootPath?: string;
   pinned?: boolean;
+  fileDrafts?: Record<string, string>;
   updatedAt: number;
   createdAt: number;
 }

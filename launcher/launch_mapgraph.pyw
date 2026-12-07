@@ -556,6 +556,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 root_path = data.get("rootPath", "")
                 node_path = data.get("nodePath", [])
                 kind = data.get("kind", "folder")
+                content = data.get("content", "")
                 if not root_path:
                     self._send_json(400, {"error": "No Base Folder linked."})
                     return
@@ -565,8 +566,101 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 else:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if not target.exists():
-                        target.touch()
+                        if isinstance(content, str) and content:
+                            target.write_text(content, encoding="utf-8")
+                        else:
+                            target.touch()
                 self._send_json(200, {"ok": True, "created": str(target), "isDir": target.is_dir()})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/read-file":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                node_path = data.get("nodePath", [])
+                if not root_path:
+                    self._send_json(400, {"error": "No Base Folder linked."})
+                    return
+                _, target = compute_intended_disk_path(root_path, node_path)
+                if not target.exists():
+                    self._send_json(200, {"exists": False, "path": str(target), "isBinary": False, "content": "", "sizeBytes": 0})
+                    return
+                if target.is_dir():
+                    self._send_json(400, {"error": "Selected node is a folder, not a file."})
+                    return
+                st = target.stat()
+                if st.st_size > 2 * 1024 * 1024:
+                    self._send_json(400, {"error": f"File too large to edit inline ({st.st_size} bytes > 2 MB)."})
+                    return
+                raw_bytes = target.read_bytes()
+                if b"\x00" in raw_bytes[:8192]:
+                    self._send_json(200, {"exists": True, "path": str(target), "isBinary": True, "content": "", "sizeBytes": st.st_size})
+                    return
+                text = raw_bytes.decode("utf-8", errors="replace")
+                self._send_json(200, {"exists": True, "path": str(target), "isBinary": False, "content": text, "sizeBytes": st.st_size, "modifiedMs": int(st.st_mtime * 1000)})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/write-file":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                node_path = data.get("nodePath", [])
+                content = data.get("content", "")
+                if not root_path:
+                    self._send_json(400, {"error": "No Base Folder linked."})
+                    return
+                _, target = compute_intended_disk_path(root_path, node_path)
+                if target.exists() and target.is_dir():
+                    self._send_json(400, {"error": "Cannot overwrite a folder with file content."})
+                    return
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(str(content), encoding="utf-8")
+                self._send_json(200, {"ok": True, "path": str(target), "sizeBytes": target.stat().st_size})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/scaffold-tree":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                entries = data.get("entries", [])
+                if not root_path:
+                    self._send_json(400, {"error": "No Base Folder linked."})
+                    return
+                created_dirs = 0
+                created_files = 0
+                updated_files = 0
+                skipped_existing = 0
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    node_path = entry.get("nodePath", [])
+                    kind = entry.get("kind", "topic")
+                    content = entry.get("content", "")
+                    overwrite = bool(entry.get("overwriteExisting", False))
+                    _, target = compute_intended_disk_path(root_path, node_path)
+                    if kind in ("folder", "root"):
+                        if not target.exists():
+                            target.mkdir(parents=True, exist_ok=True)
+                            created_dirs += 1
+                    else:
+                        if target.is_dir():
+                            continue
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if not target.exists():
+                            target.write_text(str(content or ""), encoding="utf-8")
+                            created_files += 1
+                        elif overwrite or (target.stat().st_size == 0 and content):
+                            target.write_text(str(content or ""), encoding="utf-8")
+                            updated_files += 1
+                        else:
+                            skipped_existing += 1
+                self._send_json(200, {"ok": True, "createdDirs": created_dirs, "createdFiles": created_files, "updatedFiles": updated_files, "skippedExisting": skipped_existing})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

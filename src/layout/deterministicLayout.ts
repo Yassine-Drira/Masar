@@ -6,6 +6,7 @@ import {
   MapNode,
   PositionedNode,
 } from '../types/graph';
+import { GalaxyPhysicsEngine } from './galaxySimulation';
 
 export interface LayoutOptions {
   mode: LayoutMode;
@@ -695,6 +696,12 @@ export function computeGraphLayout(
   const compact = options.compact ?? false;
   const showMnemonics = options.showMnemonics ?? true;
 
+  if (options.mode === 'galaxy') {
+    const engine = new GalaxyPhysicsEngine(graph, collapsedIds);
+    const snap = engine.toGraphLayout();
+    engine.destroy();
+    return snap;
+  }
   if (options.mode === 'radial') {
     return computeRadialLayout(graph, collapsedIds, compact, showMnemonics);
   }

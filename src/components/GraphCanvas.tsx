@@ -14,10 +14,17 @@ import {
   Maximize2,
   Minus,
   Plus,
+  RotateCcw,
+  SlidersHorizontal,
   Sparkles,
   Square,
 } from 'lucide-react';
 import { exportToSVG } from '../exporters/exporters';
+import {
+  DEFAULT_GALAXY_FORCES,
+  GalaxyForceParams,
+  GalaxyPhysicsEngine,
+} from '../layout/galaxySimulation';
 import { StudioTheme } from '../themes/palettes';
 import { GraphLayout, MapGraph, MapNode, PaletteColorKey } from '../types/graph';
 import { RegionRect, ScreenshotRegionSelector } from './ScreenshotRegionSelector';
@@ -43,6 +50,8 @@ interface GraphCanvasProps {
   onRevealNode: (nodeId: string) => void;
   onQuickAddChild: (parentId: string) => void;
   onNodeContextMenu?: (nodeId: string, clientX: number, clientY: number) => void;
+  onConnectNodes?: (sourceId: string, targetId: string) => void;
+  onOpenFileEditor?: (nodeId: string) => void;
 }
 
 interface TransformState {
@@ -103,6 +112,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   onRevealNode,
   onQuickAddChild,
   onNodeContextMenu,
+  onConnectNodes,
+  onOpenFileEditor,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -128,6 +139,31 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [snipping, setSnipping] = useState(false);
   const panStart = useRef({ x: 0, y: 0, tx: 0, ty: 0, moved: false });
+
+  // Free-space Galaxy physics simulation + drag-to-connect state
+  const isGalaxy = layout.mode === 'galaxy';
+  const galaxyEngineRef = useRef<GalaxyPhysicsEngine | null>(null);
+  const galaxyRafRef = useRef<number | null>(null);
+  const galaxyHoverRef = useRef<string | null>(null);
+  const galaxyDragRef = useRef<{
+    nodeId: string;
+    moved: boolean;
+    startX: number;
+    startY: number;
+  } | null>(null);
+  const [galaxyForces, setGalaxyForces] = useState<GalaxyForceParams>(DEFAULT_GALAXY_FORCES);
+  const [forcesPanelOpen, setForcesPanelOpen] = useState(false);
+
+  const [connectMode, setConnectMode] = useState(false);
+  const [isLinkingUI, setIsLinkingUI] = useState(false);
+  const linkingRef = useRef<{
+    sourceId: string;
+    fromX: number;
+    fromY: number;
+    toX: number;
+    toY: number;
+    hoverTargetId: string | null;
+  } | null>(null);
 
   const allPositioned = useMemo(() => Object.entries(layout.nodes), [layout.nodes]);
   const isLargeGraph = allPositioned.length > 180;
@@ -300,6 +336,146 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     const invScale = 1 / Math.max(0.2, scale);
     const baseWidth = Math.min(2.6, Math.max(1.2, 2.0 * Math.pow(invScale, 0.35)));
 
+    // --- GALAXY FREE-SPACE PHYSICS RENDERER (Obsidian Graph View style, 0 DOM nodes) ---
+    if (isGalaxy && galaxyEngineRef.current) {
+      const engine = galaxyEngineRef.current;
+      const anchor =
+        linkingRef.current?.hoverTargetId ??
+        linkingRef.current?.sourceId ??
+        galaxyDragRef.current?.nodeId ??
+        galaxyHoverRef.current ??
+        selectedId;
+
+      const activeNeighbors = anchor ? engine.neighborMap.get(anchor) : null;
+      const customSet = customHighlightIds && customHighlightIds.length > 0 ? new Set(customHighlightIds) : null;
+      const hasFocus = Boolean(anchor || customSet);
+
+      const isLitNode = (id: string): boolean => {
+        if (customSet) return customSet.has(id);
+        if (!anchor) return true;
+        return id === anchor || Boolean(activeNeighbors?.has(id));
+      };
+
+      // Pass 1: Background edges (batched into 1 stroke call)
+      ctx.lineWidth = Math.max(0.7, 1.15 / Math.sqrt(Math.max(0.15, scale)));
+      ctx.strokeStyle = theme.isDark ? '#64748b' : '#94a3b8';
+      ctx.globalAlpha = hasFocus ? 0.08 : 0.28;
+      ctx.beginPath();
+      for (let i = 0; i < engine.links.length; i++) {
+        const l = engine.links[i];
+        const s = typeof l.source === 'object' ? l.source : engine.nodeById.get(l.sourceId);
+        const t = typeof l.target === 'object' ? l.target : engine.nodeById.get(l.targetId);
+        if (!s || !t) continue;
+        if (hasFocus && ((anchor && (s.id === anchor || t.id === anchor)) || (customSet && customSet.has(s.id) && customSet.has(t.id)))) {
+          continue;
+        }
+        ctx.moveTo(s.x, s.y);
+        ctx.lineTo(t.x, t.y);
+      }
+      ctx.stroke();
+
+      // Pass 2: Focused / hovered neighbor edges (Obsidian violet-cyan illumination)
+      if (hasFocus) {
+        ctx.lineWidth = Math.max(1.2, 1.9 / Math.sqrt(Math.max(0.2, scale)));
+        ctx.globalAlpha = 0.88;
+        ctx.strokeStyle = '#a78bfa';
+        ctx.beginPath();
+        for (let i = 0; i < engine.links.length; i++) {
+          const l = engine.links[i];
+          const s = typeof l.source === 'object' ? l.source : engine.nodeById.get(l.sourceId);
+          const t = typeof l.target === 'object' ? l.target : engine.nodeById.get(l.targetId);
+          if (!s || !t) continue;
+          const active = anchor ? s.id === anchor || t.id === anchor : Boolean(customSet && customSet.has(s.id) && customSet.has(t.id));
+          if (!active) continue;
+          ctx.moveTo(s.x, s.y);
+          ctx.lineTo(t.x, t.y);
+        }
+        ctx.stroke();
+      }
+
+      // Pass 3: Nodes (degree-scaled circular dots)
+      const labelNodes: typeof engine.nodes = [];
+      for (let i = 0; i < engine.nodes.length; i++) {
+        const n = engine.nodes[i];
+        const lit = isLitNode(n.id);
+        const isPrimary = n.id === anchor || n.id === selectedId;
+        const palette = theme.branches[n.colorKey];
+
+        ctx.globalAlpha = lit ? 0.96 : 0.14;
+        if (isPrimary) {
+          ctx.beginPath();
+          ctx.arc(n.x, n.y, n.radius * 1.95, 0, Math.PI * 2);
+          ctx.fillStyle = palette.glow;
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, isPrimary ? n.radius * 1.25 : n.radius, 0, Math.PI * 2);
+        ctx.fillStyle = n.id === anchor ? '#a78bfa' : n.depth === 0 ? '#22d3ee' : palette.accent;
+        ctx.fill();
+
+        if (isPrimary || (lit && hasFocus)) {
+          ctx.lineWidth = Math.max(0.9, 1.4 / Math.max(0.25, scale));
+          ctx.strokeStyle = n.id === anchor ? '#ffffff' : palette.border;
+          ctx.stroke();
+        }
+
+        if (
+          isPrimary ||
+          (hasFocus && lit) ||
+          (!hasFocus && (scale >= 0.72 || (scale >= 0.34 && (n.degree >= 3 || n.depth <= 1)) || n.depth === 0))
+        ) {
+          labelNodes.push(n);
+        }
+      }
+
+      // Pass 4: Crisp labels below dots with viewport cell de-overlap
+      if (scale >= 0.16 && labelNodes.length > 0) {
+        const fontPx = Math.max(8, Math.min(13, 11.5 / Math.pow(Math.max(0.25, scale), 0.35)));
+        ctx.font = `500 ${fontPx.toFixed(1)}px Inter, sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        const usedCells = new Set<string>();
+
+        for (let i = 0; i < labelNodes.length; i++) {
+          const n = labelNodes[i];
+          const isImportant = n.id === anchor || n.id === selectedId || Boolean(activeNeighbors?.has(n.id));
+          const sx = n.x * scale + x;
+          const sy = (n.y + n.radius + 4) * scale + y;
+          if (sx < -120 || sx > viewport.width + 120 || sy < -40 || sy > viewport.height + 40) continue;
+
+          if (!isImportant) {
+            const cellKey = `${Math.round(sx / 92)}_${Math.round(sy / 22)}`;
+            if (usedCells.has(cellKey)) continue;
+            usedCells.add(cellKey);
+          }
+
+          ctx.globalAlpha = isImportant ? 0.98 : Math.min(0.85, Math.max(0.25, (scale - 0.18) * 1.6));
+          ctx.fillStyle = isImportant ? '#f8fafc' : theme.textSecondary;
+          const text = n.label.length > 30 ? `${n.label.slice(0, 28)}…` : n.label;
+          ctx.fillText(text, n.x, n.y + n.radius + 4 / Math.max(0.3, scale));
+        }
+        ctx.textAlign = 'start';
+      }
+
+      // Render active drag-to-connect wire if linking
+      if (linkingRef.current) {
+        const lk = linkingRef.current;
+        ctx.globalAlpha = 0.95;
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2.2 / Math.max(0.3, scale);
+        ctx.strokeStyle = lk.hoverTargetId ? '#34d399' : '#22d3ee';
+        ctx.beginPath();
+        ctx.moveTo(lk.fromX, lk.fromY);
+        ctx.lineTo(lk.toX, lk.toY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      ctx.globalAlpha = 1;
+      return;
+    }
+
     if (!highlightedSet) {
       ctx.lineWidth = baseWidth;
       ctx.globalAlpha = 0.62;
@@ -384,8 +560,22 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       }
     }
 
+    // Live rubber-band wire while Shift+Dragging or using Connect tool in standard layouts
+    if (linkingRef.current) {
+      const lk = linkingRef.current;
+      ctx.globalAlpha = 0.95;
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = Math.max(1.6, baseWidth * 1.15);
+      ctx.strokeStyle = lk.hoverTargetId ? '#34d399' : '#22d3ee';
+      ctx.beginPath();
+      ctx.moveTo(lk.fromX, lk.fromY);
+      ctx.lineTo(lk.toX, lk.toY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     ctx.globalAlpha = 1;
-  }, [allPositioned, crossLinkMode, edgeBatches, graph.nodes, highlightedSet, isLargeGraph, layout.crossEdges, layout.edges, selectedId, showCrossLinks, theme, viewport.height, viewport.width]);
+  }, [allPositioned, crossLinkMode, customHighlightIds, edgeBatches, graph.nodes, highlightedSet, isGalaxy, isLargeGraph, layout.crossEdges, layout.edges, selectedId, showCrossLinks, theme, viewport.height, viewport.width]);
 
   // Apply live transform directly to DOM + canvas + minimap box in rAF (no React re-render)
   const applyVisualTransform = useCallback(() => {
@@ -416,6 +606,65 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       applyVisualTransform();
     });
   }, [applyVisualTransform]);
+
+  // Sync Galaxy Physics Engine & rAF tick loop when Galaxy mode is active
+  const drawRef = useRef(applyVisualTransform);
+  drawRef.current = applyVisualTransform;
+
+  const stopGalaxyLoop = useCallback(() => {
+    if (galaxyRafRef.current !== null) {
+      cancelAnimationFrame(galaxyRafRef.current);
+      galaxyRafRef.current = null;
+    }
+  }, []);
+
+  const startGalaxyLoop = useCallback(() => {
+    if (galaxyRafRef.current !== null) return;
+    const stepFrame = () => {
+      const eng = galaxyEngineRef.current;
+      if (!eng || !isGalaxy) {
+        galaxyRafRef.current = null;
+        return;
+      }
+      const moved = eng.step();
+      drawRef.current();
+      if (moved || eng.isActive()) {
+        galaxyRafRef.current = requestAnimationFrame(stepFrame);
+      } else {
+        galaxyRafRef.current = null;
+      }
+    };
+    galaxyRafRef.current = requestAnimationFrame(stepFrame);
+  }, [isGalaxy]);
+
+  useEffect(() => {
+    if (!isGalaxy) {
+      stopGalaxyLoop();
+      galaxyEngineRef.current?.destroy();
+      galaxyEngineRef.current = null;
+      galaxyHoverRef.current = null;
+      galaxyDragRef.current = null;
+      return;
+    }
+    if (!galaxyEngineRef.current) {
+      galaxyEngineRef.current = new GalaxyPhysicsEngine(graph, collapsedIds, galaxyForces);
+    } else {
+      galaxyEngineRef.current.rebuild(graph, collapsedIds, true);
+    }
+    drawRef.current();
+    startGalaxyLoop();
+    return () => {
+      stopGalaxyLoop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collapsedIds, graph, isGalaxy]);
+
+  useEffect(() => {
+    return () => {
+      stopGalaxyLoop();
+      galaxyEngineRef.current?.destroy();
+    };
+  }, [stopGalaxyLoop]);
 
   // Redraw canvas & sync transform when layout/theme/spotlight/viewport updates
   useEffect(() => {
@@ -466,6 +715,18 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   // Center on requested node
   useEffect(() => {
     if (!focusRequest) return;
+    if (isGalaxy && galaxyEngineRef.current) {
+      const simNode = galaxyEngineRef.current.nodeById.get(focusRequest.nodeId);
+      if (simNode) {
+        const targetScale = Math.max(liveTransform.current.scale, 1.05);
+        setTransformSmooth({
+          x: viewport.width / 2 - simNode.x * targetScale,
+          y: viewport.height / 2 - simNode.y * targetScale,
+          scale: targetScale,
+        });
+        return;
+      }
+    }
     const pos = layout.nodes[focusRequest.nodeId];
     if (!pos) return;
     const targetScale = Math.max(liveTransform.current.scale, 0.92);
@@ -506,8 +767,51 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     }, 120);
   };
 
+  const clientToWorld = (clientX: number, clientY: number): { wx: number; wy: number } => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { wx: 0, wy: 0 };
+    const { x, y, scale } = liveTransform.current;
+    return {
+      wx: (clientX - rect.left - x) / scale,
+      wy: (clientY - rect.top - y) / scale,
+    };
+  };
+
+  const findStaticNodeAt = (wx: number, wy: number): [string, { x: number; y: number; width: number; height: number }] | null => {
+    return (
+      allPositioned.find(
+        ([, pos]) => wx >= pos.x && wx <= pos.x + pos.width && wy >= pos.y && wy <= pos.y + pos.height
+      ) ?? null
+    );
+  };
+
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
+    const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+
+    if (isGalaxy && galaxyEngineRef.current) {
+      const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 14 / Math.max(0.25, liveTransform.current.scale));
+      if (hit) {
+        if (e.shiftKey || connectMode) {
+          linkingRef.current = {
+            sourceId: hit.id,
+            fromX: hit.x,
+            fromY: hit.y,
+            toX: wx,
+            toY: wy,
+            hoverTargetId: null,
+          };
+          setIsLinkingUI(true);
+          scheduleFrame();
+          return;
+        }
+        galaxyDragRef.current = { nodeId: hit.id, moved: false, startX: e.clientX, startY: e.clientY };
+        galaxyEngineRef.current.startDrag(hit.id, wx, wy);
+        startGalaxyLoop();
+        return;
+      }
+    }
+
     isPanningRef.current = true;
     setIsPanningUI(true);
     panStart.current = {
@@ -520,47 +824,98 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isPanningRef.current) return;
-    const dx = e.clientX - panStart.current.x;
-    const dy = e.clientY - panStart.current.y;
-    if (Math.hypot(dx, dy) > 4) {
-      panStart.current.moved = true;
+    const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+
+    if (linkingRef.current) {
+      let targetId: string | null = null;
+      if (isGalaxy && galaxyEngineRef.current) {
+        const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 16 / Math.max(0.25, liveTransform.current.scale));
+        if (hit && hit.id !== linkingRef.current.sourceId) targetId = hit.id;
+      } else {
+        const hit = findStaticNodeAt(wx, wy);
+        if (hit && hit[0] !== linkingRef.current.sourceId) targetId = hit[0];
+      }
+      linkingRef.current.toX = wx;
+      linkingRef.current.toY = wy;
+      linkingRef.current.hoverTargetId = targetId;
+      scheduleFrame();
+      return;
     }
-    liveTransform.current = {
-      ...liveTransform.current,
-      x: panStart.current.tx + dx,
-      y: panStart.current.ty + dy,
-    };
-    scheduleFrame();
+
+    if (galaxyDragRef.current && galaxyEngineRef.current) {
+      const dist = Math.hypot(e.clientX - galaxyDragRef.current.startX, e.clientY - galaxyDragRef.current.startY);
+      if (dist > 3) galaxyDragRef.current.moved = true;
+      galaxyEngineRef.current.dragTo(wx, wy);
+      startGalaxyLoop();
+      return;
+    }
+
+    if (isPanningRef.current) {
+      const dx = e.clientX - panStart.current.x;
+      const dy = e.clientY - panStart.current.y;
+      if (Math.hypot(dx, dy) > 4) {
+        panStart.current.moved = true;
+      }
+      liveTransform.current = {
+        ...liveTransform.current,
+        x: panStart.current.tx + dx,
+        y: panStart.current.ty + dy,
+      };
+      scheduleFrame();
+      return;
+    }
+
+    if (isGalaxy && galaxyEngineRef.current) {
+      const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 14 / Math.max(0.25, liveTransform.current.scale));
+      const nextHover = hit ? hit.id : null;
+      if (galaxyHoverRef.current !== nextHover) {
+        galaxyHoverRef.current = nextHover;
+        scheduleFrame();
+      }
+    }
   };
 
   const finishPan = (e?: React.MouseEvent) => {
+    if (linkingRef.current) {
+      const { sourceId, hoverTargetId } = linkingRef.current;
+      linkingRef.current = null;
+      setIsLinkingUI(false);
+      if (hoverTargetId && hoverTargetId !== sourceId) {
+        onConnectNodes?.(sourceId, hoverTargetId);
+      }
+      scheduleFrame();
+      return;
+    }
+
+    if (galaxyDragRef.current && galaxyEngineRef.current) {
+      const dragInfo = galaxyDragRef.current;
+      galaxyDragRef.current = null;
+      galaxyEngineRef.current.endDrag();
+      startGalaxyLoop();
+      if (!dragInfo.moved) {
+        onSelectNode(dragInfo.nodeId);
+      }
+      return;
+    }
+
     if (!isPanningRef.current) return;
     isPanningRef.current = false;
     setIsPanningUI(false);
     if (!panStart.current.moved) {
       // If zoomed out in <canvas> node mode, hit-test clicked node and zoom into it
-      if (e && isLargeGraph && liveTransform.current.scale < 0.35) {
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (rect) {
-          const { x, y, scale } = liveTransform.current;
-          const wx = (e.clientX - rect.left - x) / scale;
-          const wy = (e.clientY - rect.top - y) / scale;
-          const hit = allPositioned.find(
-            ([, pos]) =>
-              wx >= pos.x && wx <= pos.x + pos.width && wy >= pos.y && wy <= pos.y + pos.height
-          );
-          if (hit) {
-            const [hitId, pos] = hit;
-            onSelectNode(hitId);
-            const targetScale = 0.88;
-            setTransformSmooth({
-              x: viewport.width / 2 - (pos.x + pos.width / 2) * targetScale,
-              y: viewport.height / 2 - (pos.y + pos.height / 2) * targetScale,
-              scale: targetScale,
-            });
-            return;
-          }
+      if (!isGalaxy && e && isLargeGraph && liveTransform.current.scale < 0.35) {
+        const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+        const hit = findStaticNodeAt(wx, wy);
+        if (hit) {
+          const [hitId, pos] = hit;
+          onSelectNode(hitId);
+          const targetScale = 0.88;
+          setTransformSmooth({
+            x: viewport.width / 2 - (pos.x + pos.width / 2) * targetScale,
+            y: viewport.height / 2 - (pos.y + pos.height / 2) * targetScale,
+            scale: targetScale,
+          });
+          return;
         }
       }
       onSelectNode(null);
@@ -595,7 +950,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const lowDetail = committedTransform.scale < 0.35 && isLargeGraph;
 
   const visibleNodes = useMemo(() => {
-    if (lowDetail) return [];
+    if (isGalaxy || lowDetail) return [];
     if (!enableCulling) return allPositioned;
     return allPositioned.filter(([, pos]) => {
       return !(
@@ -605,7 +960,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         pos.y > viewMaxY
       );
     });
-  }, [allPositioned, enableCulling, lowDetail, viewMaxX, viewMaxY, viewMinX, viewMinY]);
+  }, [allPositioned, enableCulling, isGalaxy, lowDetail, viewMaxX, viewMaxY, viewMinX, viewMinY]);
 
   return (
     <div
@@ -615,23 +970,38 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       onMouseMove={handleMouseMove}
       onMouseUp={finishPan}
       onMouseLeave={finishPan}
+      onDoubleClick={(e) => {
+        if (!isGalaxy || !galaxyEngineRef.current) return;
+        const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+        const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 14 / Math.max(0.25, liveTransform.current.scale));
+        if (!hit) return;
+        const node = graph.nodes[hit.id];
+        if (!node) return;
+        if (node.kind === 'folder' && node.childrenIds.length > 0) {
+          onToggleCollapse(hit.id);
+        } else if (node.kind !== 'root' && node.kind !== 'folder') {
+          onOpenFileEditor?.(hit.id);
+        }
+      }}
       onContextMenu={(e) => {
         if (!onNodeContextMenu) return;
+        if (isGalaxy && galaxyEngineRef.current) {
+          const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+          const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 14 / Math.max(0.25, liveTransform.current.scale));
+          if (hit) {
+            e.preventDefault();
+            onSelectNode(hit.id);
+            onNodeContextMenu(hit.id, e.clientX, e.clientY);
+          }
+          return;
+        }
         if (isLargeGraph && liveTransform.current.scale < 0.35) {
-          const rect = containerRef.current?.getBoundingClientRect();
-          if (rect) {
-            const { x, y, scale } = liveTransform.current;
-            const wx = (e.clientX - rect.left - x) / scale;
-            const wy = (e.clientY - rect.top - y) / scale;
-            const hit = allPositioned.find(
-              ([, pos]) =>
-                wx >= pos.x && wx <= pos.x + pos.width && wy >= pos.y && wy <= pos.y + pos.height
-            );
-            if (hit) {
-              e.preventDefault();
-              onSelectNode(hit[0]);
-              onNodeContextMenu(hit[0], e.clientX, e.clientY);
-            }
+          const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+          const hit = findStaticNodeAt(wx, wy);
+          if (hit) {
+            e.preventDefault();
+            onSelectNode(hit[0]);
+            onNodeContextMenu(hit[0], e.clientX, e.clientY);
           }
         }
       }}
@@ -643,7 +1013,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         backgroundColor: theme.canvasBg,
         backgroundImage: `radial-gradient(${theme.canvasGrid} 1.25px, transparent 1.25px)`,
         backgroundSize: '24px 24px',
-        cursor: isPanningUI ? 'grabbing' : 'grab',
+        cursor: connectMode || isLinkingUI ? 'crosshair' : isPanningUI ? 'grabbing' : 'grab',
         userSelect: 'none',
       }}
     >
@@ -691,7 +1061,22 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
             <div
               key={id}
               className="node-card"
-              onMouseDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => {
+                e.stopPropagation();
+                if (e.shiftKey || connectMode) {
+                  const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+                  linkingRef.current = {
+                    sourceId: id,
+                    fromX: pos.x + pos.width / 2,
+                    fromY: pos.y + pos.height / 2,
+                    toX: wx,
+                    toY: wy,
+                    hoverTargetId: null,
+                  };
+                  setIsLinkingUI(true);
+                  scheduleFrame();
+                }
+              }}
               onMouseEnter={() => {
                 if (!isPanningRef.current) setHoveredId(id);
               }}
@@ -700,12 +1085,17 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               }}
               onClick={(e) => {
                 e.stopPropagation();
+                if (isLinkingUI) return;
                 if (isBlurred) onRevealNode(id);
                 onSelectNode(id);
               }}
               onDoubleClick={(e) => {
                 e.stopPropagation();
-                if (hasChildren) onToggleCollapse(id);
+                if (hasChildren) {
+                  onToggleCollapse(id);
+                } else if (node.kind !== 'root' && node.kind !== 'folder') {
+                  onOpenFileEditor?.(id);
+                }
               }}
               onContextMenu={(e) => {
                 if (!onNodeContextMenu) return;
@@ -1136,6 +1526,68 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         />
         <button
           type="button"
+          onClick={() => setConnectMode((c) => !c)}
+          title="Drag from any node to attach dependency link (or hold Shift+Drag)"
+          style={{
+            background: connectMode ? 'rgba(34, 211, 238, 0.18)' : 'transparent',
+            border: 'none',
+            color: connectMode ? '#22d3ee' : theme.textPrimary,
+            cursor: 'pointer',
+            padding: '4px 7px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            fontSize: 11.5,
+            fontWeight: 500,
+            borderRadius: 6,
+          }}
+        >
+          <Link2 size={13} />
+          <span>Connect</span>
+        </button>
+        {isGalaxy && (
+          <>
+            <div
+              style={{
+                width: 1,
+                height: 16,
+                backgroundColor: theme.surfaceBorder,
+                margin: '0 2px',
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => setForcesPanelOpen((o) => !o)}
+              title="Tune Galaxy physics forces"
+              style={{
+                background: forcesPanelOpen ? 'rgba(167, 139, 250, 0.2)' : 'transparent',
+                border: 'none',
+                color: forcesPanelOpen ? '#a78bfa' : theme.textPrimary,
+                cursor: 'pointer',
+                padding: '4px 7px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 11.5,
+                fontWeight: 500,
+                borderRadius: 6,
+              }}
+            >
+              <SlidersHorizontal size={13} />
+              <span>Forces</span>
+            </button>
+          </>
+        )}
+        <div
+          style={{
+            width: 1,
+            height: 16,
+            backgroundColor: theme.surfaceBorder,
+            margin: '0 2px',
+          }}
+        />
+        <button
+          type="button"
           onClick={() => setSnipping(true)}
           title="Snip a custom region as 2x PNG"
           style={{
@@ -1156,6 +1608,124 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           <span>Snip</span>
         </button>
       </div>
+
+      {isGalaxy && forcesPanelOpen && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            left: 14,
+            bottom: 62,
+            width: 248,
+            padding: 12,
+            borderRadius: 12,
+            backgroundColor: theme.surfaceBg,
+            border: `1px solid ${theme.surfaceBorder}`,
+            boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            zIndex: 25,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span style={{ fontSize: 11.5, fontWeight: 700, color: theme.textPrimary }}>
+              Galaxy Physics
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                galaxyEngineRef.current?.reheat(0.75);
+                startGalaxyLoop();
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                border: `1px solid ${theme.surfaceBorder}`,
+                borderRadius: 6,
+                padding: '2px 7px',
+                backgroundColor: theme.surfaceElevated,
+                color: '#22d3ee',
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <RotateCcw size={10} />
+              <span>Re-scatter</span>
+            </button>
+          </div>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: theme.textSecondary }}>
+            <span>Repel Force: {Math.abs(galaxyForces.chargeStrength)}</span>
+            <input
+              type="range"
+              min={60}
+              max={600}
+              step={20}
+              value={Math.abs(galaxyForces.chargeStrength)}
+              onChange={(e) => {
+                const next = { ...galaxyForces, chargeStrength: -Number(e.target.value) };
+                setGalaxyForces(next);
+                galaxyEngineRef.current?.updateForces(next);
+                startGalaxyLoop();
+              }}
+              style={{ accentColor: '#a78bfa' }}
+            />
+          </label>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: theme.textSecondary }}>
+            <span>Link Distance: {galaxyForces.linkDistance}px</span>
+            <input
+              type="range"
+              min={30}
+              max={180}
+              step={6}
+              value={galaxyForces.linkDistance}
+              onChange={(e) => {
+                const next = { ...galaxyForces, linkDistance: Number(e.target.value) };
+                setGalaxyForces(next);
+                galaxyEngineRef.current?.updateForces(next);
+                startGalaxyLoop();
+              }}
+              style={{ accentColor: '#22d3ee' }}
+            />
+          </label>
+
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 3, fontSize: 11, color: theme.textSecondary }}>
+            <span>Center Gravity: {galaxyForces.centerStrength.toFixed(2)}</span>
+            <input
+              type="range"
+              min={0.01}
+              max={0.25}
+              step={0.01}
+              value={galaxyForces.centerStrength}
+              onChange={(e) => {
+                const next = { ...galaxyForces, centerStrength: Number(e.target.value) };
+                setGalaxyForces(next);
+                galaxyEngineRef.current?.updateForces(next);
+                startGalaxyLoop();
+              }}
+              style={{ accentColor: '#34d399' }}
+            />
+          </label>
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: theme.textSecondary, cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={galaxyForces.pinDragged}
+              onChange={(e) => {
+                const next = { ...galaxyForces, pinDragged: e.target.checked };
+                setGalaxyForces(next);
+                galaxyEngineRef.current?.updateForces(next);
+              }}
+              style={{ accentColor: '#a78bfa' }}
+            />
+            <span>Pin dragged node in place</span>
+          </label>
+        </div>
+      )}
 
       {snipping && (
         <ScreenshotRegionSelector

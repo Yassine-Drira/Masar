@@ -10,6 +10,8 @@ import {
   exportToSVG,
 } from '../src/exporters/exporters';
 import { computeGraphLayout } from '../src/layout/deterministicLayout';
+import { GalaxyPhysicsEngine } from '../src/layout/galaxySimulation';
+import { buildScaffoldEntries, buildStarterFileContent } from '../src/utils/fileScaffold';
 import {
   addChildNodeToText,
   addSiblingNodeToText,
@@ -437,5 +439,65 @@ describe('Universal Deterministic Parser & Layout', () => {
       Math.abs(ey - (tgt.y + tgt.height)) < 0.01;
     expect(onSrcBorder).toBe(true);
     expect(onTgtBorder).toBe(true);
+  });
+
+  it('runs Barnes-Hut Galaxy physics smoothly with drag, neighbor glow, and layout snapshot', () => {
+    const lines = ['Universe/'];
+    for (let i = 0; i < 6; i++) {
+      lines.push(`  Cluster_${i}/`);
+      for (let j = 0; j < 45; j++) {
+        const ref = j % 7 === 0 ? ` :: relates -> Cluster_${(i + 1) % 6}` : '';
+        lines.push(`    Node_${i}_${j}.ts${ref}`);
+      }
+    }
+    const g = parseTextToGraph(lines.join('\n'), 'indented');
+    expect(g.stats.totalNodes).toBeGreaterThan(250);
+
+    const engine = new GalaxyPhysicsEngine(g, new Set());
+    expect(engine.nodes.length).toBe(g.stats.totalNodes);
+    const rootNode = engine.nodeById.get(g.rootIds[0])!;
+    expect(Number.isFinite(rootNode.x) && Number.isFinite(rootNode.y)).toBe(true);
+
+    // Hit-test via quadtree finds the dragged node & supports elastic drag + release
+    const found = engine.findNodeAt(rootNode.x, rootNode.y, 14);
+    expect(found?.id).toBe(rootNode.id);
+    engine.startDrag(rootNode.id, 320, -180);
+    engine.dragTo(350, -190);
+    expect(rootNode.fx).toBe(350);
+    expect(rootNode.fy).toBe(-190);
+    engine.step();
+    engine.endDrag();
+    expect(rootNode.fx).toBeNull();
+
+    const snap = computeGraphLayout(g, { mode: 'galaxy' });
+    expect(snap.mode).toBe('galaxy');
+    expect(Object.keys(snap.nodes).length).toBe(g.stats.totalNodes);
+    engine.destroy();
+  });
+
+  it('builds starter content with dependencies and preserves custom drafts in scaffold entries', () => {
+    const mapText = [
+      'MyApp/',
+      '  src/',
+      '    auth.ts :: Handles JWT -> config.json',
+      '    config.json :: App settings',
+      '  README.md :: Project overview -> auth.ts',
+    ].join('\n');
+    const g = parseTextToGraph(mapText, 'indented');
+    const authNode = Object.values(g.nodes).find((n) => n.label === 'auth.ts')!;
+    const readmeNode = Object.values(g.nodes).find((n) => n.label === 'README.md')!;
+
+    const tsStarter = buildStarterFileContent(authNode, g);
+    expect(tsStarter).toContain('// MyApp/src/auth.ts');
+    expect(tsStarter).toContain('// Note: Handles JWT');
+    expect(tsStarter).toContain('config.json');
+
+    const mdStarter = buildStarterFileContent(readmeNode, g);
+    expect(mdStarter).toContain('# README.md');
+    expect(mdStarter).toContain('[[auth.ts]]');
+
+    const entries = buildScaffoldEntries(g, { 'MyApp/src/auth.ts': 'export const custom = true;' });
+    const authEntry = entries.find((e) => e.nodePath.join('/') === 'MyApp/src/auth.ts');
+    expect(authEntry?.content).toBe('export const custom = true;');
   });
 });
