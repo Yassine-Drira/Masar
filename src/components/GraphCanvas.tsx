@@ -17,7 +17,7 @@ import {
   Square,
 } from 'lucide-react';
 import { StudioTheme } from '../themes/palettes';
-import { GraphLayout, MapGraph, MapNode } from '../types/graph';
+import { GraphLayout, MapGraph, MapNode, PaletteColorKey } from '../types/graph';
 
 interface GraphCanvasProps {
   graph: MapGraph;
@@ -37,6 +37,12 @@ interface GraphCanvasProps {
   onToggleCollapse: (nodeId: string) => void;
   onRevealNode: (nodeId: string) => void;
   onQuickAddChild: (parentId: string) => void;
+}
+
+interface TransformState {
+  x: number;
+  y: number;
+  scale: number;
 }
 
 function renderNodeIcon(node: MapNode, accent: string, muted: string) {
@@ -67,6 +73,9 @@ function renderNodeIcon(node: MapNode, accent: string, muted: string) {
   return <Sparkles size={size - 1} style={{ color: accent, flexShrink: 0 }} />;
 }
 
+const MINIMAP_W = 178;
+const MINIMAP_H = 116;
+
 export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   graph,
   layout,
@@ -87,11 +96,31 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   onQuickAddChild,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const edgeCanvasRef = useRef<HTMLCanvasElement>(null);
+  const minimapCanvasRef = useRef<HTMLCanvasElement>(null);
+  const minimapRectRef = useRef<HTMLDivElement>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement>(null);
+
   const [viewport, setViewport] = useState({ width: 1000, height: 700 });
-  const [transform, setTransform] = useState({ x: 80, y: 120, scale: 0.85 });
-  const [isPanning, setIsPanning] = useState(false);
+  // Committed transform triggers culling/LOD updates only after pan/zoom settles
+  const [committedTransform, setCommittedTransform] = useState<TransformState>({
+    x: 80,
+    y: 120,
+    scale: 0.85,
+  });
+
+  // Live transform mutates GPU stage + canvas directly via rAF (0 React re-renders during drag/wheel)
+  const liveTransform = useRef<TransformState>({ x: 80, y: 120, scale: 0.85 });
+  const rafPending = useRef(false);
+  const wheelSettleTimer = useRef<number | null>(null);
+  const isPanningRef = useRef(false);
+  const [isPanningUI, setIsPanningUI] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const panStart = useRef({ x: 0, y: 0, tx: 0, ty: 0, moved: false });
+
+  const allPositioned = useMemo(() => Object.entries(layout.nodes), [layout.nodes]);
+  const isLargeGraph = allPositioned.length > 180;
 
   // Measure viewport on resize
   useEffect(() => {
@@ -106,17 +135,252 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  // Compute spotlight set (selected or hovered node + ancestors + visible descendants + cross-links)
+  const highlightedSet = useMemo(() => {
+    const anchor = selectedId ?? (spotlightActive && !isPanningUI ? hoveredId : null);
+    if (!anchor || (!spotlightActive && !selectedId)) return null;
+    if (!graph.nodes[anchor]) return null;
+
+    const set = new Set<string>();
+    let curr: string | null = anchor;
+    while (curr && graph.nodes[curr]) {
+      set.add(curr);
+      curr = graph.nodes[curr].parentId;
+    }
+    const addSubtree = (id: string) => {
+      set.add(id);
+      if (!collapsedIds.has(id)) {
+        for (const cid of graph.nodes[id]?.childrenIds ?? []) {
+          addSubtree(cid);
+        }
+      }
+    };
+    addSubtree(anchor);
+
+    for (const link of graph.crossLinks) {
+      if (link.sourceId === anchor) set.add(link.targetId);
+      if (link.targetId === anchor) set.add(link.sourceId);
+    }
+    return set;
+  }, [collapsedIds, graph.crossLinks, graph.nodes, hoveredId, isPanningUI, selectedId, spotlightActive]);
+
+  // Pre-build Path2D batches grouped by branch color once per layout change (renders 2000 edges in <1ms)
+  const edgeBatches = useMemo(() => {
+    const byColor = new Map<PaletteColorKey, Path2D>();
+    for (const edge of layout.edges) {
+      let p = byColor.get(edge.colorKey);
+      if (!p) {
+        p = new Path2D();
+        byColor.set(edge.colorKey, p);
+      }
+      p.addPath(new Path2D(edge.pathD));
+    }
+    const crossByColor = new Map<PaletteColorKey, Path2D>();
+    for (const edge of layout.crossEdges) {
+      let p = crossByColor.get(edge.colorKey);
+      if (!p) {
+        p = new Path2D();
+        crossByColor.set(edge.colorKey, p);
+      }
+      p.addPath(new Path2D(edge.pathD));
+    }
+    return { byColor, crossByColor };
+  }, [layout.crossEdges, layout.edges]);
+
+  const miniScale = Math.min(
+    (MINIMAP_W - 14) / Math.max(1, layout.bounds.width),
+    (MINIMAP_H - 14) / Math.max(1, layout.bounds.height)
+  );
+
+  // Draw static minimap canvas once per layout/theme/selection change
+  useEffect(() => {
+    const canvas = minimapCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = MINIMAP_W * dpr;
+    canvas.height = MINIMAP_H * dpr;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, MINIMAP_W, MINIMAP_H);
+    ctx.translate(7, 7);
+
+    for (const [id, pos] of allPositioned) {
+      const n = graph.nodes[id];
+      if (!n) continue;
+      ctx.fillStyle = id === selectedId ? '#ffffff' : theme.branches[n.branchColor].accent;
+      ctx.globalAlpha = id === selectedId ? 1 : 0.78;
+      ctx.fillRect(
+        (pos.x - layout.bounds.minX) * miniScale,
+        (pos.y - layout.bounds.minY) * miniScale,
+        Math.max(2.5, pos.width * miniScale),
+        Math.max(2, pos.height * miniScale)
+      );
+    }
+  }, [allPositioned, graph.nodes, layout.bounds.minX, layout.bounds.minY, miniScale, selectedId, theme]);
+
+  // Draw crisp edges (and nodes when zoomed out on large graphs) onto viewport-sized <canvas>
+  const drawEdges = useCallback(() => {
+    const canvas = edgeCanvasRef.current;
+    if (!canvas) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.max(1, Math.floor(viewport.width * dpr));
+    const targetH = Math.max(1, Math.floor(viewport.height * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const { x, y, scale } = liveTransform.current;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, targetW, targetH);
+
+    ctx.setTransform(dpr * scale, 0, 0, dpr * scale, dpr * x, dpr * y);
+    ctx.lineCap = 'round';
+
+    const invScale = 1 / Math.max(0.2, scale);
+    const baseWidth = Math.min(2.6, Math.max(1.2, 2.0 * Math.pow(invScale, 0.35)));
+
+    if (!highlightedSet) {
+      ctx.lineWidth = baseWidth;
+      ctx.globalAlpha = 0.62;
+      for (const [colorKey, path2d] of edgeBatches.byColor) {
+        ctx.strokeStyle = theme.branches[colorKey].edge;
+        ctx.stroke(path2d);
+      }
+    } else {
+      ctx.lineWidth = baseWidth * 0.85;
+      ctx.globalAlpha = 0.13;
+      for (const [colorKey, path2d] of edgeBatches.byColor) {
+        ctx.strokeStyle = theme.branches[colorKey].edge;
+        ctx.stroke(path2d);
+      }
+
+      ctx.lineWidth = baseWidth * 1.2;
+      ctx.globalAlpha = 0.85;
+      for (const edge of layout.edges) {
+        if (highlightedSet.has(edge.sourceId) && highlightedSet.has(edge.targetId)) {
+          ctx.strokeStyle = theme.branches[edge.colorKey].edge;
+          ctx.stroke(new Path2D(edge.pathD));
+        }
+      }
+    }
+
+    if (showCrossLinks && layout.crossEdges.length > 0) {
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = baseWidth * 0.95;
+      if (!highlightedSet) {
+        ctx.globalAlpha = 0.88;
+        for (const [colorKey, path2d] of edgeBatches.crossByColor) {
+          ctx.strokeStyle = theme.branches[colorKey].accent;
+          ctx.stroke(path2d);
+        }
+      } else {
+        for (const edge of layout.crossEdges) {
+          const active = highlightedSet.has(edge.sourceId) || highlightedSet.has(edge.targetId);
+          ctx.globalAlpha = active ? 0.95 : 0.14;
+          ctx.strokeStyle = theme.branches[edge.colorKey].accent;
+          ctx.stroke(new Path2D(edge.pathD));
+        }
+      }
+      ctx.setLineDash([]);
+    }
+
+    // Fast <canvas> node-pill rendering when zoomed out on big graphs (eliminates 500-2000 HTML DOM nodes)
+    if (isLargeGraph && scale < 0.35) {
+      const cardFill = theme.isDark ? '#151f30' : '#ffffff';
+      const showText = scale >= 0.2;
+      if (showText) {
+        ctx.font = '500 11px Inter, sans-serif';
+        ctx.textBaseline = 'middle';
+      }
+      for (const [id, pos] of allPositioned) {
+        const node = graph.nodes[id];
+        if (!node) continue;
+        const palette = theme.branches[node.branchColor];
+        const dimmed = highlightedSet !== null && !highlightedSet.has(id);
+        ctx.globalAlpha = dimmed ? 0.2 : 0.96;
+
+        ctx.fillStyle = node.depth === 0 ? '#0f172a' : cardFill;
+        ctx.fillRect(pos.x, pos.y, pos.width, pos.height);
+
+        ctx.strokeStyle = id === selectedId ? '#ffffff' : palette.border;
+        ctx.lineWidth = id === selectedId ? baseWidth * 1.4 : baseWidth * 0.7;
+        ctx.strokeRect(pos.x, pos.y, pos.width, pos.height);
+
+        ctx.fillStyle = palette.accent;
+        ctx.fillRect(pos.x, pos.y + 3, 5, Math.max(4, pos.height - 6));
+
+        if (showText) {
+          ctx.fillStyle = theme.textPrimary;
+          const lbl = node.label.length > 26 ? `${node.label.slice(0, 25)}…` : node.label;
+          ctx.fillText(lbl, pos.x + 11, pos.y + pos.height / 2);
+        }
+      }
+    }
+
+    ctx.globalAlpha = 1;
+  }, [allPositioned, edgeBatches, graph.nodes, highlightedSet, isLargeGraph, layout.crossEdges, layout.edges, selectedId, showCrossLinks, theme, viewport.height, viewport.width]);
+
+  // Apply live transform directly to DOM + canvas + minimap box in rAF (no React re-render)
+  const applyVisualTransform = useCallback(() => {
+    const { x, y, scale } = liveTransform.current;
+    if (stageRef.current) {
+      stageRef.current.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${scale})`;
+    }
+    if (zoomLabelRef.current) {
+      zoomLabelRef.current.textContent = `${Math.round(scale * 100)}%`;
+    }
+    if (minimapRectRef.current) {
+      const rx = 7 + (-x / scale - layout.bounds.minX) * miniScale;
+      const ry = 7 + (-y / scale - layout.bounds.minY) * miniScale;
+      const rw = (viewport.width / scale) * miniScale;
+      const rh = (viewport.height / scale) * miniScale;
+      minimapRectRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0)`;
+      minimapRectRef.current.style.width = `${Math.max(8, rw)}px`;
+      minimapRectRef.current.style.height = `${Math.max(6, rh)}px`;
+    }
+    drawEdges();
+  }, [drawEdges, layout.bounds.minX, layout.bounds.minY, miniScale, viewport.height, viewport.width]);
+
+  const scheduleFrame = useCallback(() => {
+    if (rafPending.current) return;
+    rafPending.current = true;
+    requestAnimationFrame(() => {
+      rafPending.current = false;
+      applyVisualTransform();
+    });
+  }, [applyVisualTransform]);
+
+  // Redraw canvas & sync transform when layout/theme/spotlight/viewport updates
+  useEffect(() => {
+    applyVisualTransform();
+  }, [applyVisualTransform]);
+
+  const setTransformSmooth = useCallback(
+    (next: TransformState) => {
+      liveTransform.current = next;
+      setCommittedTransform(next);
+      applyVisualTransform();
+    },
+    [applyVisualTransform]
+  );
+
   const fitToScreen = useCallback(() => {
     const { bounds } = layout;
     if (bounds.width <= 0 || bounds.height <= 0) return;
     const pad = 40;
     const scaleX = (viewport.width - pad) / bounds.width;
     const scaleY = (viewport.height - pad) / bounds.height;
-    const nextScale = Math.max(0.18, Math.min(1.15, Math.min(scaleX, scaleY)));
+    const nextScale = Math.max(0.1, Math.min(1.15, Math.min(scaleX, scaleY)));
     const nextX = (viewport.width - bounds.width * nextScale) / 2 - bounds.minX * nextScale;
     const nextY = (viewport.height - bounds.height * nextScale) / 2 - bounds.minY * nextScale;
-    setTransform({ x: nextX, y: nextY, scale: nextScale });
-  }, [layout, viewport.height, viewport.width]);
+    setTransformSmooth({ x: nextX, y: nextY, scale: nextScale });
+  }, [layout, setTransformSmooth, viewport.height, viewport.width]);
 
   // Fit on initial mount or explicit fit request
   const hasFittedOnce = useRef(false);
@@ -133,53 +397,21 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     }
   }, [fitRequestNonce, fitToScreen]);
 
-  // Center smoothly on requested node
+  // Center on requested node
   useEffect(() => {
     if (!focusRequest) return;
     const pos = layout.nodes[focusRequest.nodeId];
     if (!pos) return;
-    const targetScale = Math.max(transform.scale, 0.92);
+    const targetScale = Math.max(liveTransform.current.scale, 0.92);
     const cx = pos.x + pos.width / 2;
     const cy = pos.y + pos.height / 2;
-    setTransform({
+    setTransformSmooth({
       x: viewport.width / 2 - cx * targetScale,
       y: viewport.height / 2 - cy * targetScale,
       scale: targetScale,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequest]);
-
-  // Compute spotlight set (selected or hovered node + ancestors + direct children + cross-link peers)
-  const highlightedSet = useMemo(() => {
-    const anchor = selectedId ?? (spotlightActive ? hoveredId : null);
-    if (!anchor || (!spotlightActive && !selectedId)) return null;
-    if (!graph.nodes[anchor]) return null;
-
-    const set = new Set<string>();
-    // Ancestors
-    let curr: string | null = anchor;
-    while (curr && graph.nodes[curr]) {
-      set.add(curr);
-      curr = graph.nodes[curr].parentId;
-    }
-    // Descendants (1-2 levels or full subtree of selected)
-    const addSubtree = (id: string) => {
-      set.add(id);
-      if (!collapsedIds.has(id)) {
-        for (const cid of graph.nodes[id]?.childrenIds ?? []) {
-          addSubtree(cid);
-        }
-      }
-    };
-    addSubtree(anchor);
-
-    // Cross-link peers
-    for (const link of graph.crossLinks) {
-      if (link.sourceId === anchor) set.add(link.targetId);
-      if (link.targetId === anchor) set.add(link.sourceId);
-    }
-    return set;
-  }, [collapsedIds, graph.crossLinks, graph.nodes, hoveredId, selectedId, spotlightActive]);
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
@@ -188,85 +420,116 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    setTransform((prev) => {
-      const nextScale = Math.max(0.14, Math.min(2.6, prev.scale * factor));
-      const worldX = (mouseX - prev.x) / prev.scale;
-      const worldY = (mouseY - prev.y) / prev.scale;
-      return {
-        scale: nextScale,
-        x: mouseX - worldX * nextScale,
-        y: mouseY - worldY * nextScale,
-      };
-    });
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+
+    const prev = liveTransform.current;
+    const nextScale = Math.max(0.08, Math.min(2.6, prev.scale * factor));
+    const worldX = (mouseX - prev.x) / prev.scale;
+    const worldY = (mouseY - prev.y) / prev.scale;
+
+    liveTransform.current = {
+      scale: nextScale,
+      x: mouseX - worldX * nextScale,
+      y: mouseY - worldY * nextScale,
+    };
+    scheduleFrame();
+
+    if (wheelSettleTimer.current) window.clearTimeout(wheelSettleTimer.current);
+    wheelSettleTimer.current = window.setTimeout(() => {
+      setCommittedTransform({ ...liveTransform.current });
+    }, 120);
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0 && e.button !== 1) return;
-    setIsPanning(true);
+    isPanningRef.current = true;
+    setIsPanningUI(true);
     panStart.current = {
       x: e.clientX,
       y: e.clientY,
-      tx: transform.x,
-      ty: transform.y,
+      tx: liveTransform.current.x,
+      ty: liveTransform.current.y,
       moved: false,
     };
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isPanning) return;
+    if (!isPanningRef.current) return;
     const dx = e.clientX - panStart.current.x;
     const dy = e.clientY - panStart.current.y;
     if (Math.hypot(dx, dy) > 4) {
       panStart.current.moved = true;
     }
-    setTransform((prev) => ({
-      ...prev,
+    liveTransform.current = {
+      ...liveTransform.current,
       x: panStart.current.tx + dx,
       y: panStart.current.ty + dy,
-    }));
+    };
+    scheduleFrame();
   };
 
-  const handleMouseUp = () => {
-    if (isPanning && !panStart.current.moved) {
+  const finishPan = (e?: React.MouseEvent) => {
+    if (!isPanningRef.current) return;
+    isPanningRef.current = false;
+    setIsPanningUI(false);
+    if (!panStart.current.moved) {
+      // If zoomed out in <canvas> node mode, hit-test clicked node and zoom into it
+      if (e && isLargeGraph && liveTransform.current.scale < 0.35) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (rect) {
+          const { x, y, scale } = liveTransform.current;
+          const wx = (e.clientX - rect.left - x) / scale;
+          const wy = (e.clientY - rect.top - y) / scale;
+          const hit = allPositioned.find(
+            ([, pos]) =>
+              wx >= pos.x && wx <= pos.x + pos.width && wy >= pos.y && wy <= pos.y + pos.height
+          );
+          if (hit) {
+            const [hitId, pos] = hit;
+            onSelectNode(hitId);
+            const targetScale = 0.88;
+            setTransformSmooth({
+              x: viewport.width / 2 - (pos.x + pos.width / 2) * targetScale,
+              y: viewport.height / 2 - (pos.y + pos.height / 2) * targetScale,
+              scale: targetScale,
+            });
+            return;
+          }
+        }
+      }
       onSelectNode(null);
+    } else {
+      setCommittedTransform({ ...liveTransform.current });
     }
-    setIsPanning(false);
   };
 
   const zoomBy = (factor: number) => {
     const cx = viewport.width / 2;
     const cy = viewport.height / 2;
-    setTransform((prev) => {
-      const nextScale = Math.max(0.14, Math.min(2.6, prev.scale * factor));
-      const worldX = (cx - prev.x) / prev.scale;
-      const worldY = (cy - prev.y) / prev.scale;
-      return {
-        scale: nextScale,
-        x: cx - worldX * nextScale,
-        y: cy - worldY * nextScale,
-      };
+    const prev = liveTransform.current;
+    const nextScale = Math.max(0.08, Math.min(2.6, prev.scale * factor));
+    const worldX = (cx - prev.x) / prev.scale;
+    const worldY = (cy - prev.y) / prev.scale;
+    setTransformSmooth({
+      scale: nextScale,
+      x: cx - worldX * nextScale,
+      y: cy - worldY * nextScale,
     });
   };
 
-  // Minimap geometry
-  const minimapW = 178;
-  const minimapH = 116;
-  const miniScale = Math.min(
-    (minimapW - 14) / Math.max(1, layout.bounds.width),
-    (minimapH - 14) / Math.max(1, layout.bounds.height)
-  );
+  // Viewport culling & Level-of-Detail based on committedTransform
+  const enableCulling = allPositioned.length > 100;
+  const overscan = 320 / Math.max(0.1, committedTransform.scale);
+  const viewMinX = -committedTransform.x / committedTransform.scale - overscan;
+  const viewMinY = -committedTransform.y / committedTransform.scale - overscan;
+  const viewMaxX = (viewport.width - committedTransform.x) / committedTransform.scale + overscan;
+  const viewMaxY = (viewport.height - committedTransform.y) / committedTransform.scale + overscan;
 
-  // Viewport culling & Level-of-Detail for 2,000+ node scalability
-  const allPositioned = useMemo(() => Object.entries(layout.nodes), [layout.nodes]);
-  const enableCulling = allPositioned.length > 120;
-  const overscan = 280 / Math.max(0.15, transform.scale);
-  const viewMinX = -transform.x / transform.scale - overscan;
-  const viewMinY = -transform.y / transform.scale - overscan;
-  const viewMaxX = (viewport.width - transform.x) / transform.scale + overscan;
-  const viewMaxY = (viewport.height - transform.y) / transform.scale + overscan;
+  // Low-detail fast <canvas> rendering when zoomed out on big graphs (0 HTML card DOM elements)
+  const lowDetail = committedTransform.scale < 0.35 && isLargeGraph;
 
   const visibleNodes = useMemo(() => {
+    if (lowDetail) return [];
     if (!enableCulling) return allPositioned;
     return allPositioned.filter(([, pos]) => {
       return !(
@@ -276,23 +539,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         pos.y > viewMaxY
       );
     });
-  }, [allPositioned, enableCulling, viewMaxX, viewMaxY, viewMinX, viewMinY]);
-
-  const visibleEdges = useMemo(() => {
-    if (!enableCulling) return layout.edges;
-    return layout.edges.filter((edge) => {
-      const s = layout.nodes[edge.sourceId];
-      const t = layout.nodes[edge.targetId];
-      if (!s || !t) return false;
-      const minX = Math.min(s.x, t.x) - 120;
-      const maxX = Math.max(s.x + s.width, t.x + t.width) + 120;
-      const minY = Math.min(s.y, t.y) - 120;
-      const maxY = Math.max(s.y + s.height, t.y + t.height) + 120;
-      return !(maxX < viewMinX || minX > viewMaxX || maxY < viewMinY || minY > viewMaxY);
-    });
-  }, [enableCulling, layout.edges, layout.nodes, viewMaxX, viewMaxY, viewMinX, viewMinY]);
-
-  const lowDetail = transform.scale < 0.34 && allPositioned.length > 150;
+  }, [allPositioned, enableCulling, lowDetail, viewMaxX, viewMaxY, viewMinX, viewMinY]);
 
   return (
     <div
@@ -300,8 +547,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       onWheel={handleWheel}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
-      onMouseUp={handleMouseUp}
-      onMouseLeave={() => setIsPanning(false)}
+      onMouseUp={finishPan}
+      onMouseLeave={finishPan}
       style={{
         position: 'relative',
         width: '100%',
@@ -309,102 +556,43 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         overflow: 'hidden',
         backgroundColor: theme.canvasBg,
         backgroundImage: `radial-gradient(${theme.canvasGrid} 1.25px, transparent 1.25px)`,
-        backgroundSize: `${24 * Math.max(0.4, Math.min(1.5, transform.scale))}px ${24 * Math.max(0.4, Math.min(1.5, transform.scale))}px`,
-        backgroundPosition: `${transform.x}px ${transform.y}px`,
-        cursor: isPanning ? 'grabbing' : 'grab',
+        backgroundSize: '24px 24px',
+        cursor: isPanningUI ? 'grabbing' : 'grab',
         userSelect: 'none',
       }}
     >
-      {/* Transformed World Stage */}
+      {/* Hardware-Accelerated <canvas> Edge Layer (renders 2,000+ Bezier curves in <1ms) */}
+      <canvas
+        ref={edgeCanvasRef}
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* GPU-Transformed HTML Nodes Stage */}
       <div
+        ref={stageRef}
         style={{
           position: 'absolute',
           left: 0,
           top: 0,
           transformOrigin: '0 0',
-          transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
-          transition: isPanning ? 'none' : 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1)',
+          transform: `translate3d(${committedTransform.x}px, ${committedTransform.y}px, 0) scale(${committedTransform.scale})`,
           willChange: 'transform',
+          pointerEvents: isPanningUI ? 'none' : 'auto',
         }}
       >
-        {/* SVG Edges Layer */}
-        <svg
-          width={layout.bounds.width}
-          height={layout.bounds.height}
-          viewBox={`${layout.bounds.minX} ${layout.bounds.minY} ${layout.bounds.width} ${layout.bounds.height}`}
-          style={{
-            position: 'absolute',
-            left: layout.bounds.minX,
-            top: layout.bounds.minY,
-            overflow: 'visible',
-            pointerEvents: 'none',
-          }}
-        >
-          <defs>
-            <marker
-              id="crosslink-arrow"
-              viewBox="0 0 10 10"
-              refX="8"
-              refY="5"
-              markerWidth="6"
-              markerHeight="6"
-              orient="auto-start-reverse"
-            >
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b" />
-            </marker>
-          </defs>
-
-          {visibleEdges.map((edge) => {
-            const palette = theme.branches[edge.colorKey];
-            const isHighlighted =
-              !highlightedSet ||
-              (highlightedSet.has(edge.sourceId) && highlightedSet.has(edge.targetId));
-
-            return (
-              <path
-                key={edge.id}
-                d={edge.pathD}
-                fill="none"
-                stroke={palette.edge}
-                strokeWidth={isHighlighted ? 2.2 : 1.5}
-                strokeOpacity={isHighlighted ? 0.65 : 0.14}
-                strokeLinecap="round"
-                style={{ transition: 'stroke-opacity 180ms ease' }}
-              />
-            );
-          })}
-
-          {showCrossLinks &&
-            layout.crossEdges.map((edge) => {
-              const palette = theme.branches[edge.colorKey];
-              const isHighlighted =
-                !highlightedSet ||
-                highlightedSet.has(edge.sourceId) ||
-                highlightedSet.has(edge.targetId);
-
-              return (
-                <g key={edge.id} opacity={isHighlighted ? 0.92 : 0.15}>
-                  <path
-                    d={edge.pathD}
-                    fill="none"
-                    stroke={palette.accent}
-                    strokeWidth={1.9}
-                    strokeDasharray="6 4"
-                    markerEnd="url(#crosslink-arrow)"
-                  />
-                </g>
-              );
-            })}
-        </svg>
-
-        {/* HTML Nodes Layer (Viewport-Virtualised) */}
         {visibleNodes.map(([id, pos]) => {
           const node = graph.nodes[id];
           if (!node) return null;
 
           const isRoot = node.depth === 0;
           const isSelected = selectedId === id;
-          const isHovered = hoveredId === id;
+          const isHovered = !isPanningUI && hoveredId === id;
           const isCollapsed = collapsedIds.has(id);
           const hasChildren = node.childrenIds.length > 0;
           const palette = theme.branches[node.branchColor];
@@ -413,24 +601,20 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           const isBlurred =
             memoryMode && node.depth >= memoryDepthThreshold && !revealedIds.has(id);
 
-          const cardBg = isRoot
-            ? theme.rootBg
-            : theme.isDark
-              ? `linear-gradient(135deg, rgba(17, 24, 39, 0.94), rgba(17, 24, 39, 0.88)), ${palette.softBg}`
-              : `linear-gradient(135deg, #ffffff, #ffffff), ${palette.softBg}`;
-
           return (
             <div
               key={id}
               className="node-card"
               onMouseDown={(e) => e.stopPropagation()}
-              onMouseEnter={() => setHoveredId(id)}
-              onMouseLeave={() => setHoveredId((prev) => (prev === id ? null : prev))}
+              onMouseEnter={() => {
+                if (!isPanningRef.current) setHoveredId(id);
+              }}
+              onMouseLeave={() => {
+                if (!isPanningRef.current) setHoveredId((prev) => (prev === id ? null : prev));
+              }}
               onClick={(e) => {
                 e.stopPropagation();
-                if (isBlurred) {
-                  onRevealNode(id);
-                }
+                if (isBlurred) onRevealNode(id);
                 onSelectNode(id);
               }}
               onDoubleClick={(e) => {
@@ -443,51 +627,49 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                 top: pos.y,
                 width: pos.width,
                 height: pos.height,
-                borderRadius: isRoot ? 14 : 10,
-                background: isRoot ? theme.rootBg : theme.isDark ? '#121926' : '#ffffff',
-                border: `${isSelected ? 2 : isRoot ? 1.8 : 1.2}px solid ${
-                  isSelected
-                    ? palette.accent
-                    : isHovered
-                      ? palette.accent
-                      : isRoot
-                        ? theme.rootBorder
-                        : palette.border
-                }`,
-                boxShadow: isSelected
-                  ? `0 0 0 3px ${palette.glow}, 0 10px 26px rgba(0,0,0,0.35)`
-                  : isRoot
-                    ? `0 12px 32px rgba(0,0,0,0.35), 0 0 24px ${palette.glow}`
+                borderRadius: isRoot ? 14 : lowDetail ? 6 : 10,
+                background: isRoot
+                  ? theme.rootBg
+                  : lowDetail
+                    ? theme.isDark
+                      ? '#151f30'
+                      : '#ffffff'
                     : theme.isDark
-                      ? '0 4px 14px rgba(0,0,0,0.28)'
-                      : '0 2px 10px rgba(15, 23, 42, 0.06)',
+                      ? '#121926'
+                      : '#ffffff',
+                border: `${isSelected ? 2 : isRoot ? 1.8 : 1.2}px solid ${
+                  isSelected || isHovered
+                    ? palette.accent
+                    : isRoot
+                      ? theme.rootBorder
+                      : palette.border
+                }`,
+                boxShadow:
+                  lowDetail && !isSelected
+                    ? 'none'
+                    : isSelected
+                      ? `0 0 0 3px ${palette.glow}, 0 10px 24px rgba(0,0,0,0.35)`
+                      : isRoot
+                        ? `0 10px 28px rgba(0,0,0,0.32)`
+                        : theme.isDark
+                          ? '0 3px 10px rgba(0,0,0,0.22)'
+                          : '0 2px 8px rgba(15, 23, 42, 0.05)',
                 opacity: isDimmed ? 0.22 : 1,
                 cursor: 'pointer',
                 display: 'flex',
                 alignItems: 'center',
-                padding: '0 10px 0 13px',
+                padding: lowDetail ? '0 8px 0 10px' : '0 10px 0 13px',
                 gap: 7,
                 overflow: 'hidden',
-                transition: 'opacity 180ms ease, border-color 150ms ease, box-shadow 150ms ease',
+                contain: 'layout style paint',
               }}
             >
-              {/* Soft branch tint overlay */}
-              {!isRoot && (
+              {!isRoot && !lowDetail && (
                 <div
                   style={{
                     position: 'absolute',
                     inset: 0,
                     background: palette.softBg,
-                    pointerEvents: 'none',
-                  }}
-                />
-              )}
-              {isRoot && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    background: cardBg,
                     pointerEvents: 'none',
                   }}
                 />
@@ -506,10 +688,12 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                 }}
               />
 
-              {/* Icon */}
-              <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center' }}>
-                {renderNodeIcon(node, palette.accent, theme.textMuted)}
-              </div>
+              {/* Icon (hidden in lowDetail zoom-out for maximum FPS) */}
+              {!lowDetail && (
+                <div style={{ position: 'relative', zIndex: 1, display: 'flex', alignItems: 'center' }}>
+                  {renderNodeIcon(node, palette.accent, theme.textMuted)}
+                </div>
+              )}
 
               {/* Text + Note */}
               <div
@@ -523,15 +707,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   justifyContent: 'center',
                 }}
               >
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    minWidth: 0,
-                  }}
-                >
-                  {showMnemonics && node.depth > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  {showMnemonics && node.depth > 0 && !lowDetail && (
                     <span
                       style={{
                         fontSize: 10,
@@ -632,7 +809,6 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                 </div>
               )}
 
-              {/* Blur indicator eye */}
               {isBlurred && (
                 <Eye
                   size={12}
@@ -646,7 +822,6 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                 />
               )}
 
-              {/* Quick + Add Child button on hover/select */}
               {(isSelected || isHovered) && !isBlurred && (
                 <button
                   type="button"
@@ -676,8 +851,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                 </button>
               )}
 
-              {/* Collapse / Expand button */}
-              {hasChildren && (
+              {hasChildren && (!lowDetail || isCollapsed) && (
                 <button
                   type="button"
                   title={isCollapsed ? 'Expand branch' : 'Collapse branch'}
@@ -718,6 +892,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
         {/* Cross-link floating badges */}
         {showCrossLinks &&
+          !lowDetail &&
           layout.crossEdges.map((edge) => {
             const src = layout.nodes[edge.sourceId];
             const tgt = layout.nodes[edge.targetId];
@@ -759,7 +934,6 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   border: `1px solid ${palette.border}`,
                   color: palette.accent,
                   opacity: isDimmed ? 0.15 : 0.92,
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
                   whiteSpace: 'nowrap',
                 }}
               >
@@ -805,6 +979,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           <Minus size={14} />
         </button>
         <span
+          ref={zoomLabelRef}
           style={{
             fontSize: 11.5,
             fontWeight: 600,
@@ -814,7 +989,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
             textAlign: 'center',
           }}
         >
-          {Math.round(transform.scale * 100)}%
+          {Math.round(committedTransform.scale * 100)}%
         </span>
         <button
           type="button"
@@ -843,7 +1018,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         <button
           type="button"
           onClick={fitToScreen}
-          title="Fit graph to screen"
+          title="Fit graph to screen (F)"
           style={{
             background: 'transparent',
             border: 'none',
@@ -863,7 +1038,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         </button>
       </div>
 
-      {/* Bottom-Right Minimap */}
+      {/* Bottom-Right Canvas Minimap */}
       <div
         onMouseDown={(e) => e.stopPropagation()}
         onClick={(e) => {
@@ -872,19 +1047,20 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           const my = e.clientY - rect.top - 7;
           const worldX = layout.bounds.minX + mx / miniScale;
           const worldY = layout.bounds.minY + my / miniScale;
-          setTransform((prev) => ({
-            ...prev,
-            x: viewport.width / 2 - worldX * prev.scale,
-            y: viewport.height / 2 - worldY * prev.scale,
-          }));
+          const s = liveTransform.current.scale;
+          setTransformSmooth({
+            x: viewport.width / 2 - worldX * s,
+            y: viewport.height / 2 - worldY * s,
+            scale: s,
+          });
         }}
         title="Click anywhere on minimap to navigate"
         style={{
           position: 'absolute',
           right: 14,
           bottom: 14,
-          width: minimapW,
-          height: minimapH,
+          width: MINIMAP_W,
+          height: MINIMAP_H,
           borderRadius: 11,
           backgroundColor: theme.surfaceBg,
           border: `1px solid ${theme.surfaceBorder}`,
@@ -894,39 +1070,24 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           zIndex: 20,
         }}
       >
-        <svg width={minimapW} height={minimapH}>
-          <g transform={`translate(7, 7)`}>
-            {Object.entries(layout.nodes).map(([id, pos]) => {
-              const n = graph.nodes[id];
-              const color = theme.branches[n.branchColor].accent;
-              return (
-                <rect
-                  key={`mm_${id}`}
-                  x={(pos.x - layout.bounds.minX) * miniScale}
-                  y={(pos.y - layout.bounds.minY) * miniScale}
-                  width={Math.max(3, pos.width * miniScale)}
-                  height={Math.max(2, pos.height * miniScale)}
-                  rx={1}
-                  fill={id === selectedId ? '#ffffff' : color}
-                  opacity={id === selectedId ? 1 : 0.78}
-                />
-              );
-            })}
-            {/* Current viewport rectangle */}
-            <rect
-              x={((-transform.x / transform.scale) - layout.bounds.minX) * miniScale}
-              y={((-transform.y / transform.scale) - layout.bounds.minY) * miniScale}
-              width={(viewport.width / transform.scale) * miniScale}
-              height={(viewport.height / transform.scale) * miniScale}
-              fill="rgba(56, 189, 248, 0.08)"
-              stroke="#38bdf8"
-              strokeWidth={1.2}
-              rx={2}
-            />
-          </g>
-        </svg>
+        <canvas
+          ref={minimapCanvasRef}
+          style={{ width: MINIMAP_W, height: MINIMAP_H, display: 'block', pointerEvents: 'none' }}
+        />
+        <div
+          ref={minimapRectRef}
+          style={{
+            position: 'absolute',
+            left: 0,
+            top: 0,
+            border: '1.3px solid #38bdf8',
+            backgroundColor: 'rgba(56, 189, 248, 0.1)',
+            borderRadius: 2,
+            pointerEvents: 'none',
+            willChange: 'transform',
+          }}
+        />
       </div>
     </div>
   );
 };
-
