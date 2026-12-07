@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Brain,
+  ChevronDown,
   ChevronRight,
   Download,
   Eye,
@@ -9,12 +10,15 @@ import {
   FolderGit2,
   GitFork,
   Hash,
+  Layers,
   Link2,
   Network,
   Orbit,
   PanelLeft,
+  Redo2,
   RotateCcw,
   Search,
+  Undo2,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
@@ -22,59 +26,46 @@ import { ExportModal } from './components/ExportModal';
 import { GraphCanvas } from './components/GraphCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftSidebar } from './components/LeftSidebar';
+import { MapsManagerModal } from './components/MapsManagerModal';
 import { RepoAnalyzerModal } from './components/RepoAnalyzerModal';
 import { SyntaxModal } from './components/SyntaxModal';
-import { PRESETS } from './data/presets';
 import { computeGraphLayout } from './layout/deterministicLayout';
 import {
   addChildNodeToText,
   addSiblingNodeToText,
   deleteNodeFromText,
+  demoteNodeInText,
+  duplicateNodeInText,
+  moveNodeOrderInText,
   NodeEditPatch,
+  promoteNodeInText,
   updateNodeInText,
 } from './parser/graphSerializer';
 import { parseTextToGraph } from './parser/universalParser';
+import {
+  createMindmapRecord,
+  loadWorkspaceLibrary,
+  SavedMindmap,
+  saveWorkspaceLibrary,
+  WorkspaceLibraryState,
+} from './store/workspaceStore';
 import { THEMES } from './themes/palettes';
-import { InputFormat, LayoutMode, NodeKind, ThemeId } from './types/graph';
+import { InputFormat, NodeKind, ThemeId } from './types/graph';
 
-const STORAGE_KEY = 'mapgraph_studio_workspace_v1';
-
-interface SavedWorkspace {
-  presetId: string;
-  text: string;
-  format: InputFormat;
-  layoutMode: LayoutMode;
-  themeId: ThemeId;
-}
-
-function loadSavedWorkspace(): SavedWorkspace | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SavedWorkspace>;
-    if (typeof parsed.text === 'string' && parsed.text.trim().length > 0) {
-      return {
-        presetId: parsed.presetId ?? 'custom',
-        text: parsed.text,
-        format: parsed.format ?? 'auto',
-        layoutMode: parsed.layoutMode ?? 'mindmap',
-        themeId: parsed.themeId && THEMES[parsed.themeId] ? parsed.themeId : 'obsidian-night',
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return null;
-}
+const MAX_HISTORY = 60;
 
 export function App() {
-  const initial = useMemo(() => loadSavedWorkspace(), []);
+  const [library, setLibrary] = useState<WorkspaceLibraryState>(() => loadWorkspaceLibrary());
 
-  const [presetId, setPresetId] = useState<string>(initial?.presetId ?? 'workspace-tree');
-  const [text, setText] = useState<string>(initial?.text ?? PRESETS[0].content);
-  const [format, setFormat] = useState<InputFormat>(initial?.format ?? 'auto');
-  const [layoutMode, setLayoutMode] = useState<LayoutMode>(initial?.layoutMode ?? 'mindmap');
-  const [themeId, setThemeId] = useState<ThemeId>(initial?.themeId ?? 'obsidian-night');
+  const activeMap = useMemo(
+    () => library.maps.find((m) => m.id === library.activeMapId) ?? library.maps[0],
+    [library.activeMapId, library.maps]
+  );
+
+  // Undo / Redo stacks scoped per active map edit session
+  const undoStack = useRef<string[]>([]);
+  const redoStack = useRef<string[]>([]);
+  const [, setHistoryTick] = useState(0);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -89,6 +80,7 @@ export function App() {
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set());
 
   // Modals & Navigation triggers
+  const [mapsModalOpen, setMapsModalOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [syntaxOpen, setSyntaxOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -96,17 +88,17 @@ export function App() {
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
   const [fitNonce, setFitNonce] = useState(0);
 
-  // Persist workspace locally
+  // Persist workspace library locally
   useEffect(() => {
-    try {
-      const payload: SavedWorkspace = { presetId, text, format, layoutMode, themeId };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-    } catch {
-      // ignore quota errors
-    }
-  }, [presetId, text, format, layoutMode, themeId]);
+    saveWorkspaceLibrary(library);
+  }, [library]);
 
+  const text = activeMap.text;
+  const format = activeMap.format;
+  const layoutMode = activeMap.layoutMode;
+  const themeId = THEMES[activeMap.themeId] ? activeMap.themeId : 'obsidian-night';
   const theme = THEMES[themeId];
+
   const graph = useMemo(() => parseTextToGraph(text, format), [text, format]);
 
   const layout = useMemo(
@@ -119,6 +111,54 @@ export function App() {
       }),
     [graph, layoutMode, collapsedIds, showMnemonics]
   );
+
+  const updateActiveMap = useCallback(
+    (patch: Partial<SavedMindmap>, recordUndo = false) => {
+      setLibrary((prev) => {
+        const current = prev.maps.find((m) => m.id === prev.activeMapId);
+        if (!current) return prev;
+        if (recordUndo && patch.text !== undefined && patch.text !== current.text) {
+          undoStack.current = [...undoStack.current.slice(-(MAX_HISTORY - 1)), current.text];
+          redoStack.current = [];
+          setHistoryTick((t) => t + 1);
+        }
+        return {
+          ...prev,
+          maps: prev.maps.map((m) =>
+            m.id === prev.activeMapId ? { ...m, ...patch, updatedAt: Date.now() } : m
+          ),
+        };
+      });
+    },
+    []
+  );
+
+  const handleUndo = useCallback(() => {
+    const prevText = undoStack.current.pop();
+    if (prevText === undefined) return;
+    redoStack.current.push(text);
+    setHistoryTick((t) => t + 1);
+    updateActiveMap({ text: prevText }, false);
+  }, [text, updateActiveMap]);
+
+  const handleRedo = useCallback(() => {
+    const nextText = redoStack.current.pop();
+    if (nextText === undefined) return;
+    undoStack.current.push(text);
+    setHistoryTick((t) => t + 1);
+    updateActiveMap({ text: nextText }, false);
+  }, [text, updateActiveMap]);
+
+  const switchActiveMap = useCallback((mapId: string) => {
+    undoStack.current = [];
+    redoStack.current = [];
+    setHistoryTick((t) => t + 1);
+    setLibrary((prev) => ({ ...prev, activeMapId: mapId }));
+    setSelectedId(null);
+    setCollapsedIds(new Set());
+    setRevealedIds(new Set());
+    setTimeout(() => setFitNonce((n) => n + 1), 30);
+  }, []);
 
   const selectAndFocus = useCallback(
     (nodeId: string) => {
@@ -150,51 +190,85 @@ export function App() {
   const handleAddChild = useCallback(
     (parentId: string, label = 'New Item', kind: NodeKind = 'topic') => {
       const { text: nextText, newPath } = addChildNodeToText(graph, parentId, label, kind);
-      setText(nextText);
+      updateActiveMap({ text: nextText }, true);
       setCollapsedIds((prev) => {
         const next = new Set(prev);
         next.delete(parentId);
         return next;
       });
       const newId = findNodeByPath(nextText, newPath);
-      if (newId) {
-        setSelectedId(newId);
-      }
+      if (newId) setSelectedId(newId);
     },
-    [findNodeByPath, graph]
+    [findNodeByPath, graph, updateActiveMap]
   );
 
   const handleAddSibling = useCallback(
     (siblingId: string, label = 'New Item', kind: NodeKind = 'topic') => {
       const { text: nextText, newPath } = addSiblingNodeToText(graph, siblingId, label, kind);
-      setText(nextText);
+      updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, newPath);
-      if (newId) {
-        setSelectedId(newId);
-      }
+      if (newId) setSelectedId(newId);
     },
-    [findNodeByPath, graph]
+    [findNodeByPath, graph, updateActiveMap]
   );
 
   const handleUpdateNode = useCallback(
     (nodeId: string, patch: NodeEditPatch) => {
       const { text: nextText, updatedPath } = updateNodeInText(graph, nodeId, patch);
-      setText(nextText);
+      updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, updatedPath);
-      if (newId) {
-        setSelectedId(newId);
-      }
+      if (newId) setSelectedId(newId);
     },
-    [findNodeByPath, graph]
+    [findNodeByPath, graph, updateActiveMap]
   );
 
   const handleDeleteNode = useCallback(
-    (nodeId: string) => {
-      const { text: nextText, fallbackSelectId } = deleteNodeFromText(graph, nodeId);
-      setText(nextText);
+    (nodeId: string, keepChildren = false) => {
+      const { text: nextText, fallbackSelectId } = deleteNodeFromText(graph, nodeId, keepChildren);
+      updateActiveMap({ text: nextText }, true);
       setSelectedId(fallbackSelectId);
     },
-    [graph]
+    [graph, updateActiveMap]
+  );
+
+  const handleMoveOrder = useCallback(
+    (nodeId: string, direction: 'up' | 'down') => {
+      const { text: nextText, newPath } = moveNodeOrderInText(graph, nodeId, direction);
+      updateActiveMap({ text: nextText }, true);
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+    },
+    [findNodeByPath, graph, updateActiveMap]
+  );
+
+  const handlePromote = useCallback(
+    (nodeId: string) => {
+      const { text: nextText, newPath } = promoteNodeInText(graph, nodeId);
+      updateActiveMap({ text: nextText }, true);
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+    },
+    [findNodeByPath, graph, updateActiveMap]
+  );
+
+  const handleDemote = useCallback(
+    (nodeId: string) => {
+      const { text: nextText, newPath } = demoteNodeInText(graph, nodeId);
+      updateActiveMap({ text: nextText }, true);
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+    },
+    [findNodeByPath, graph, updateActiveMap]
+  );
+
+  const handleDuplicate = useCallback(
+    (nodeId: string) => {
+      const { text: nextText, newPath } = duplicateNodeInText(graph, nodeId);
+      updateActiveMap({ text: nextText }, true);
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+    },
+    [findNodeByPath, graph, updateActiveMap]
   );
 
   const toggleCollapse = useCallback((nodeId: string) => {
@@ -248,7 +322,102 @@ export function App() {
     [graph.nodes]
   );
 
-  // Global & Canvas Keyboard Navigation
+  // Mindmap Library CRUD handlers
+  const handleCreateMap = useCallback(
+    (template: 'blank' | 'markdown' | 'ascii', title: string) => {
+      let starter = `# ${title}\n## Core Ideas !cyan\n- Concept A :: Description\n- Concept B -> Concept A`;
+      if (template === 'ascii') {
+        starter = `${title}/\n├── 01_Module/ !cyan\n│   ├── overview.md\n│   └── core/ # Main logic\n└── 02_Notes/ !violet\n    └── roadmap.md`;
+      } else if (template === 'blank') {
+        starter = `${title}\n  Branch 1 !cyan\n    Topic A\n  Branch 2 !violet\n    Topic B`;
+      }
+      const created = createMindmapRecord({
+        title,
+        text: starter,
+        format: 'auto',
+        layoutMode,
+        themeId,
+      });
+      undoStack.current = [];
+      redoStack.current = [];
+      setHistoryTick((t) => t + 1);
+      setLibrary((prev) => ({
+        activeMapId: created.id,
+        maps: [created, ...prev.maps],
+      }));
+      setSelectedId(null);
+      setCollapsedIds(new Set());
+      setMapsModalOpen(false);
+      setTimeout(() => setFitNonce((n) => n + 1), 30);
+    },
+    [layoutMode, themeId]
+  );
+
+  const handleRenameMap = useCallback((id: string, title: string) => {
+    setLibrary((prev) => ({
+      ...prev,
+      maps: prev.maps.map((m) => (m.id === id ? { ...m, title, updatedAt: Date.now() } : m)),
+    }));
+  }, []);
+
+  const handleDuplicateMap = useCallback((id: string) => {
+    setLibrary((prev) => {
+      const src = prev.maps.find((m) => m.id === id);
+      if (!src) return prev;
+      const copy = createMindmapRecord({
+        title: `${src.title} (Copy)`,
+        text: src.text,
+        format: src.format,
+        layoutMode: src.layoutMode,
+        themeId: src.themeId,
+      });
+      return {
+        activeMapId: copy.id,
+        maps: [copy, ...prev.maps],
+      };
+    });
+  }, []);
+
+  const handleTogglePinMap = useCallback((id: string) => {
+    setLibrary((prev) => ({
+      ...prev,
+      maps: prev.maps.map((m) => (m.id === id ? { ...m, pinned: !m.pinned } : m)),
+    }));
+  }, []);
+
+  const handleDeleteMap = useCallback((id: string) => {
+    setLibrary((prev) => {
+      if (prev.maps.length <= 1) return prev;
+      const remaining = prev.maps.filter((m) => m.id !== id);
+      const nextActive = prev.activeMapId === id ? remaining[0].id : prev.activeMapId;
+      return {
+        activeMapId: nextActive,
+        maps: remaining,
+      };
+    });
+    setSelectedId(null);
+  }, []);
+
+  const handleImportMaps = useCallback((imported: SavedMindmap[]) => {
+    const normalized = imported.map((m) =>
+      createMindmapRecord({
+        title: m.title || 'Imported Mindmap',
+        text: m.text || 'Root',
+        format: m.format ?? 'auto',
+        layoutMode: m.layoutMode ?? 'mindmap',
+        themeId: m.themeId && THEMES[m.themeId] ? m.themeId : 'obsidian-night',
+      })
+    );
+    setLibrary((prev) => ({
+      activeMapId: normalized[0].id,
+      maps: [...normalized, ...prev.maps],
+    }));
+    setSelectedId(null);
+    setCollapsedIds(new Set());
+    setTimeout(() => setFitNonce((n) => n + 1), 40);
+  }, []);
+
+  // Global & Canvas Keyboard Navigation + Undo/Redo + Tree Restructuring
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -259,15 +428,29 @@ export function App() {
         setSearchOpen(true);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isEditing) {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !isEditing) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
       if (e.key === 'Escape') {
         setSearchOpen(false);
         setSyntaxOpen(false);
         setExportOpen(false);
         setRepoModalOpen(false);
+        setMapsModalOpen(false);
         return;
       }
 
-      if (isEditing || searchOpen || syntaxOpen || exportOpen || repoModalOpen) return;
+      if (isEditing || searchOpen || syntaxOpen || exportOpen || repoModalOpen || mapsModalOpen) {
+        return;
+      }
 
       if (e.key === '/') {
         e.preventDefault();
@@ -283,7 +466,22 @@ export function App() {
       if (!selectedId || !graph.nodes[selectedId]) return;
       const curr = graph.nodes[selectedId];
 
-      if (e.key === 'Tab') {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd' && curr.parentId) {
+        e.preventDefault();
+        handleDuplicate(selectedId);
+      } else if (e.altKey && e.key === 'ArrowUp' && curr.parentId) {
+        e.preventDefault();
+        handleMoveOrder(selectedId, 'up');
+      } else if (e.altKey && e.key === 'ArrowDown' && curr.parentId) {
+        e.preventDefault();
+        handleMoveOrder(selectedId, 'down');
+      } else if (e.altKey && e.key === 'ArrowLeft' && curr.parentId) {
+        e.preventDefault();
+        handlePromote(selectedId);
+      } else if (e.altKey && e.key === 'ArrowRight' && curr.parentId) {
+        e.preventDefault();
+        handleDemote(selectedId);
+      } else if (e.key === 'Tab') {
         e.preventDefault();
         handleAddChild(selectedId, 'New Item', curr.kind === 'folder' ? 'folder' : 'topic');
       } else if (e.key === 'Enter' && curr.parentId) {
@@ -291,7 +489,7 @@ export function App() {
         handleAddSibling(selectedId, 'New Sibling', curr.kind);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && curr.parentId) {
         e.preventDefault();
-        handleDeleteNode(selectedId);
+        handleDeleteNode(selectedId, false);
       } else if (e.key === ' ') {
         e.preventDefault();
         if (memoryMode && curr.depth >= memoryDepthThreshold && !revealedIds.has(selectedId)) {
@@ -323,7 +521,14 @@ export function App() {
     handleAddChild,
     handleAddSibling,
     handleDeleteNode,
+    handleDemote,
+    handleDuplicate,
+    handleMoveOrder,
+    handlePromote,
+    handleRedo,
     handleRevealNode,
+    handleUndo,
+    mapsModalOpen,
     memoryDepthThreshold,
     memoryMode,
     repoModalOpen,
@@ -411,48 +616,46 @@ export function App() {
             <PanelLeft size={14} />
           </button>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingRight: 6 }}>
-            <BrandLogo size={30} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 7, paddingRight: 4 }}>
+            <BrandLogo size={28} />
             <div>
-              <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.1 }}>MapGraph</div>
-              <div style={{ fontSize: 10, color: theme.textMuted }}>Deterministic Studio</div>
+              <div style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.1 }}>MapGraph</div>
+              <div style={{ fontSize: 9.5, color: theme.textMuted }}>CRUD Pro Studio</div>
             </div>
           </div>
 
-          <select
-            value={presetId}
-            onChange={(e) => {
-              const found = PRESETS.find((p) => p.id === e.target.value);
-              if (found) {
-                setPresetId(found.id);
-                setText(found.content);
-                setFormat(found.format);
-                setCollapsedIds(new Set());
-                setSelectedId(null);
-                setRevealedIds(new Set());
-                setTimeout(() => setFitNonce((n) => n + 1), 30);
-              }
-            }}
+          {/* Mindmap Library Trigger Pill */}
+          <button
+            type="button"
+            onClick={() => setMapsModalOpen(true)}
+            title="Manage Saved Mindmaps (Create, Rename, Duplicate, Delete)"
             style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 9px',
+              borderRadius: 8,
+              border: `1px solid ${theme.surfaceBorder}`,
               backgroundColor: theme.surfaceElevated,
               color: theme.textPrimary,
-              border: `1px solid ${theme.surfaceBorder}`,
-              borderRadius: 7,
-              padding: '4px 6px',
-              fontSize: 11.5,
-              fontWeight: 500,
+              fontSize: 11.8,
+              fontWeight: 600,
               cursor: 'pointer',
-              maxWidth: 144,
+              maxWidth: 168,
             }}
           >
-            {PRESETS.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-            {presetId === 'repo-analysis' && <option value="repo-analysis">Analyzed Repo</option>}
-            {presetId === 'custom' && <option value="custom">Custom Map</option>}
-          </select>
+            <Layers size={13} style={{ color: '#22d3ee', flexShrink: 0 }} />
+            <span
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              {activeMap.title}
+            </span>
+            <ChevronDown size={12} style={{ color: theme.textMuted, flexShrink: 0 }} />
+          </button>
 
           <button
             type="button"
@@ -463,6 +666,36 @@ export function App() {
             <FolderGit2 size={14} style={{ color: '#34d399' }} />
             <span>Repo AI</span>
           </button>
+
+          {/* Undo / Redo */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <button
+              type="button"
+              disabled={undoStack.current.length === 0}
+              onClick={handleUndo}
+              title="Undo (Ctrl+Z)"
+              style={{
+                ...btnStyle(false),
+                padding: '4px 6px',
+                opacity: undoStack.current.length === 0 ? 0.35 : 1,
+              }}
+            >
+              <Undo2 size={13} />
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.current.length === 0}
+              onClick={handleRedo}
+              title="Redo (Ctrl+Y)"
+              style={{
+                ...btnStyle(false),
+                padding: '4px 6px',
+                opacity: redoStack.current.length === 0 ? 0.35 : 1,
+              }}
+            >
+              <Redo2 size={13} />
+            </button>
+          </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
@@ -486,7 +719,7 @@ export function App() {
                 key={m.id}
                 type="button"
                 onClick={() => {
-                  setLayoutMode(m.id);
+                  updateActiveMap({ layoutMode: m.id });
                   setTimeout(() => setFitNonce((n) => n + 1), 20);
                 }}
                 style={{
@@ -531,7 +764,7 @@ export function App() {
                 type="button"
                 onClick={() => expandToDepth(lvl.depth)}
                 style={{
-                  padding: '4px 7px',
+                  padding: '4px 6px',
                   borderRadius: 6,
                   border: 'none',
                   background: 'transparent',
@@ -577,7 +810,7 @@ export function App() {
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
           <button
             type="button"
             onClick={() => {
@@ -644,7 +877,7 @@ export function App() {
 
           <select
             value={themeId}
-            onChange={(e) => setThemeId(e.target.value as ThemeId)}
+            onChange={(e) => updateActiveMap({ themeId: e.target.value as ThemeId })}
             style={{
               backgroundColor: theme.surfaceElevated,
               color: theme.textPrimary,
@@ -689,12 +922,12 @@ export function App() {
               display: 'flex',
               alignItems: 'center',
               gap: 5,
-              padding: '6px 11px',
+              padding: '5px 10px',
               borderRadius: 8,
               border: 'none',
               backgroundColor: '#06b6d4',
               color: '#042f2e',
-              fontSize: 12,
+              fontSize: 11.8,
               fontWeight: 700,
               cursor: 'pointer',
               whiteSpace: 'nowrap',
@@ -716,11 +949,8 @@ export function App() {
             graph={graph}
             selectedId={selectedId}
             collapsedIds={collapsedIds}
-            onChangeText={(next) => {
-              setText(next);
-              setPresetId('custom');
-            }}
-            onChangeFormat={setFormat}
+            onChangeText={(next) => updateActiveMap({ text: next }, true)}
+            onChangeFormat={(nextFmt: InputFormat) => updateActiveMap({ format: nextFmt })}
             onSelectAndFocus={selectAndFocus}
             onToggleCollapse={toggleCollapse}
           />
@@ -807,9 +1037,28 @@ export function App() {
             onAddSibling={handleAddSibling}
             onUpdateNode={handleUpdateNode}
             onDeleteNode={handleDeleteNode}
+            onMoveOrder={handleMoveOrder}
+            onPromote={handlePromote}
+            onDemote={handleDemote}
+            onDuplicate={handleDuplicate}
           />
         )}
       </div>
+
+      <MapsManagerModal
+        theme={theme}
+        isOpen={mapsModalOpen}
+        maps={library.maps}
+        activeMapId={library.activeMapId}
+        onClose={() => setMapsModalOpen(false)}
+        onSelectMap={switchActiveMap}
+        onCreateMap={handleCreateMap}
+        onRenameMap={handleRenameMap}
+        onDuplicateMap={handleDuplicateMap}
+        onTogglePinMap={handleTogglePinMap}
+        onDeleteMap={handleDeleteMap}
+        onImportMaps={handleImportMaps}
+      />
 
       <CommandPalette
         theme={theme}
@@ -825,13 +1074,36 @@ export function App() {
         theme={theme}
         isOpen={repoModalOpen}
         onClose={() => setRepoModalOpen(false)}
-        onApplyMap={(mapText) => {
-          setPresetId('repo-analysis');
-          setText(mapText);
-          setFormat('indented');
-          setCollapsedIds(new Set());
+        onApplyMap={(mapText, repoName) => {
+          const created = createMindmapRecord({
+            title: `${repoName} (Repo)`,
+            text: mapText,
+            format: 'indented',
+            layoutMode: 'mindmap',
+            themeId,
+          });
+          undoStack.current = [];
+          redoStack.current = [];
+          setHistoryTick((t) => t + 1);
+          setLibrary((prev) => ({
+            activeMapId: created.id,
+            maps: [created, ...prev.maps],
+          }));
           setSelectedId(null);
           setRevealedIds(new Set());
+
+          // Progressive auto-collapse on large repo maps (> 220 nodes) for instant legibility
+          const parsed = parseTextToGraph(mapText, 'indented');
+          if (parsed.stats.totalNodes > 220) {
+            const nextCollapsed = new Set<string>();
+            for (const id of parsed.orderedNodeIds) {
+              const n = parsed.nodes[id];
+              if (n.depth >= 2 && n.childrenIds.length > 0) nextCollapsed.add(id);
+            }
+            setCollapsedIds(nextCollapsed);
+          } else {
+            setCollapsedIds(new Set());
+          }
           setTimeout(() => setFitNonce((n) => n + 1), 40);
         }}
       />

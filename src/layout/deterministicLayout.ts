@@ -302,7 +302,11 @@ function computeRadialLayout(
   // Base radii per ring; collision-avoidance step below guarantees zero overlap even in narrow sectors
   const ringStep = compact ? 220 : 265;
   const radii: Record<number, number> = { 0: 0 };
-  const maxDepth = Math.max(0, ...Object.keys(depthCounts).map(Number));
+  let maxDepth = 0;
+  for (const key of Object.keys(depthCounts)) {
+    const d = Number(key);
+    if (d > maxDepth) maxDepth = d;
+  }
   for (let d = 1; d <= maxDepth; d++) {
     const minCircumferenceRadius = ((depthCounts[d] ?? 1) * (compact ? 58 : 68)) / (2 * Math.PI);
     radii[d] = Math.max(radii[d - 1] + ringStep, minCircumferenceRadius);
@@ -358,10 +362,49 @@ function computeRadialLayout(
   // Place strictly in BFS depth order so parents settle before children, pushing outward along the ray on any collision
   assignments.sort((a, b) => a.depth - b.depth);
 
-  const placedList: PositionedNode[] = [nodes[rootId]];
-  const placedRadii: Record<string, number> = { [rootId]: 0 };
+  // 2D Spatial Hash Grid for O(1) amortized bounding-box collision checks on large graphs (2000+ nodes)
   const padX = compact ? 12 : 16;
   const padY = compact ? 8 : 12;
+  const cellSize = 180;
+  const grid = new Map<string, PositionedNode[]>();
+
+  const insertIntoGrid = (box: PositionedNode) => {
+    const minGx = Math.floor((box.x - padX) / cellSize);
+    const maxGx = Math.floor((box.x + box.width + padX) / cellSize);
+    const minGy = Math.floor((box.y - padY) / cellSize);
+    const maxGy = Math.floor((box.y + box.height + padY) / cellSize);
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      for (let gy = minGy; gy <= maxGy; gy++) {
+        const key = `${gx},${gy}`;
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(box);
+      }
+    }
+  };
+
+  const collidesInGrid = (candidate: PositionedNode): boolean => {
+    const minGx = Math.floor((candidate.x - padX) / cellSize);
+    const maxGx = Math.floor((candidate.x + candidate.width + padX) / cellSize);
+    const minGy = Math.floor((candidate.y - padY) / cellSize);
+    const maxGy = Math.floor((candidate.y + candidate.height + padY) / cellSize);
+    for (let gx = minGx; gx <= maxGx; gx++) {
+      for (let gy = minGy; gy <= maxGy; gy++) {
+        const bucket = grid.get(`${gx},${gy}`);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          if (boxesOverlap(candidate, bucket[i], padX, padY)) return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  insertIntoGrid(nodes[rootId]);
+  const placedRadii: Record<string, number> = { [rootId]: 0 };
 
   for (const item of assignments) {
     const dim = sizes[item.id];
@@ -371,22 +414,19 @@ function computeRadialLayout(
     const cosA = Math.cos(item.angle);
     const sinA = Math.sin(item.angle);
 
-    let candidate = {
+    let candidate: PositionedNode = {
       id: item.id,
       x: cosA * r - dim.width / 2,
       y: sinA * r - dim.height / 2,
       width: dim.width,
       height: dim.height,
       angle: item.angle,
-      side: (cosA >= 0 ? 'right' : 'left') as 'left' | 'right',
+      side: cosA >= 0 ? 'right' : 'left',
     };
 
-    // Deterministically advance along ray until zero bounding-box overlap with any placed node
+    // Deterministically advance along ray until zero bounding-box overlap
     let guard = 0;
-    while (
-      guard < 400 &&
-      placedList.some((other) => boxesOverlap(candidate, other, padX, padY))
-    ) {
+    while (guard < 2000 && collidesInGrid(candidate)) {
       r += 24;
       candidate = {
         ...candidate,
@@ -397,7 +437,7 @@ function computeRadialLayout(
     }
 
     nodes[item.id] = candidate;
-    placedList.push(candidate);
+    insertIntoGrid(candidate);
     placedRadii[item.id] = r;
   }
 

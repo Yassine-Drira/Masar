@@ -65,6 +65,7 @@ export interface MapGraph {
   rootIds: string[];
   nodes: Record<string, MapNode>;
   orderedNodeIds: string[];
+  subtreeCounts: Record<string, number>;
   crossLinks: CrossLink[];
   unresolvedLinks: UnresolvedLink[];
   detectedFormat: Exclude<InputFormat, 'auto'>;

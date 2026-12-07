@@ -257,15 +257,42 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     (minimapH - 14) / Math.max(1, layout.bounds.height)
   );
 
-  const countSubtreeNodes = (nodeId: string): number => {
-    const node = graph.nodes[nodeId];
-    if (!node) return 0;
-    let total = node.childrenIds.length;
-    for (const cid of node.childrenIds) {
-      total += countSubtreeNodes(cid);
-    }
-    return total;
-  };
+  // Viewport culling & Level-of-Detail for 2,000+ node scalability
+  const allPositioned = useMemo(() => Object.entries(layout.nodes), [layout.nodes]);
+  const enableCulling = allPositioned.length > 120;
+  const overscan = 280 / Math.max(0.15, transform.scale);
+  const viewMinX = -transform.x / transform.scale - overscan;
+  const viewMinY = -transform.y / transform.scale - overscan;
+  const viewMaxX = (viewport.width - transform.x) / transform.scale + overscan;
+  const viewMaxY = (viewport.height - transform.y) / transform.scale + overscan;
+
+  const visibleNodes = useMemo(() => {
+    if (!enableCulling) return allPositioned;
+    return allPositioned.filter(([, pos]) => {
+      return !(
+        pos.x + pos.width < viewMinX ||
+        pos.x > viewMaxX ||
+        pos.y + pos.height < viewMinY ||
+        pos.y > viewMaxY
+      );
+    });
+  }, [allPositioned, enableCulling, viewMaxX, viewMaxY, viewMinX, viewMinY]);
+
+  const visibleEdges = useMemo(() => {
+    if (!enableCulling) return layout.edges;
+    return layout.edges.filter((edge) => {
+      const s = layout.nodes[edge.sourceId];
+      const t = layout.nodes[edge.targetId];
+      if (!s || !t) return false;
+      const minX = Math.min(s.x, t.x);
+      const maxX = Math.max(s.x + s.width, t.x + t.width);
+      const minY = Math.min(s.y, t.y);
+      const maxY = Math.max(s.y + s.height, t.y + t.height);
+      return !(maxX < viewMinX || minX > viewMaxX || maxY < viewMinY || minY > viewMaxY);
+    });
+  }, [enableCulling, layout.edges, layout.nodes, viewMaxX, viewMaxY, viewMinX, viewMinY]);
+
+  const lowDetail = transform.scale < 0.34 && allPositioned.length > 150;
 
   return (
     <div
@@ -297,6 +324,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           transformOrigin: '0 0',
           transform: `translate3d(${transform.x}px, ${transform.y}px, 0) scale(${transform.scale})`,
           transition: isPanning ? 'none' : 'transform 140ms cubic-bezier(0.22, 1, 0.36, 1)',
+          willChange: 'transform',
         }}
       >
         {/* SVG Edges Layer */}
@@ -326,7 +354,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
             </marker>
           </defs>
 
-          {layout.edges.map((edge) => {
+          {visibleEdges.map((edge) => {
             const palette = theme.branches[edge.colorKey];
             const isHighlighted =
               !highlightedSet ||
@@ -369,8 +397,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
             })}
         </svg>
 
-        {/* HTML Nodes Layer */}
-        {Object.entries(layout.nodes).map(([id, pos]) => {
+        {/* HTML Nodes Layer (Viewport-Virtualised) */}
+        {visibleNodes.map(([id, pos]) => {
           const node = graph.nodes[id];
           if (!node) return null;
 
@@ -536,7 +564,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   </span>
                 </div>
 
-                {node.note && (
+                {node.note && !lowDetail && (
                   <div
                     className={isBlurred ? 'memory-blurred' : undefined}
                     dir="auto"
@@ -555,7 +583,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               </div>
 
               {/* Badges / Extension pill */}
-              {!isBlurred && (node.badges.length > 0 || node.extension) && (
+              {!isBlurred && !lowDetail && (node.badges.length > 0 || node.extension) && (
                 <div
                   style={{
                     position: 'relative',
@@ -677,7 +705,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   {isCollapsed ? (
                     <>
                       <ChevronRight size={11} />
-                      <span>+{countSubtreeNodes(id)}</span>
+                      <span>+{graph.subtreeCounts[id] ?? node.childrenIds.length}</span>
                     </>
                   ) : (
                     <ChevronDown size={11} />

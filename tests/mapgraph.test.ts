@@ -13,6 +13,10 @@ import {
   addChildNodeToText,
   addSiblingNodeToText,
   deleteNodeFromText,
+  demoteNodeInText,
+  duplicateNodeInText,
+  moveNodeOrderInText,
+  promoteNodeInText,
   updateNodeInText,
 } from '../src/parser/graphSerializer';
 import { parseTextToGraph } from '../src/parser/universalParser';
@@ -180,5 +184,72 @@ describe('Universal Deterministic Parser & Layout', () => {
     const tree = analyzeRepoFiles('DemoRepo', sampleRepo, 'codebase');
     const parsedTree = parseTextToGraph(tree.mapText, 'indented');
     expect(parsedTree.crossLinks.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('supports pro tree restructuring (reorder, indent, outdent, clone subtree, unwrap delete)', () => {
+    const src = `Root\n  Alpha\n    SubA\n  Beta\n  Gamma`;
+    let g = parseTextToGraph(src, 'indented');
+    const gamma = Object.values(g.nodes).find((n) => n.label === 'Gamma')!;
+
+    // Move Gamma up before Beta
+    const moved = moveNodeOrderInText(g, gamma.id, 'up');
+    g = parseTextToGraph(moved.text, 'indented');
+    const rootChildren = g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label);
+    expect(rootChildren).toEqual(['Alpha', 'Gamma', 'Beta']);
+
+    // Indent Gamma under Alpha
+    const gammaAfterMove = Object.values(g.nodes).find((n) => n.label === 'Gamma')!;
+    const demoted = demoteNodeInText(g, gammaAfterMove.id);
+    g = parseTextToGraph(demoted.text, 'indented');
+    const alpha = Object.values(g.nodes).find((n) => n.label === 'Alpha')!;
+    expect(alpha.childrenIds.map((id) => g.nodes[id].label)).toEqual(['SubA', 'Gamma']);
+
+    // Outdent Gamma back to Root
+    const gammaNested = Object.values(g.nodes).find((n) => n.label === 'Gamma')!;
+    const promoted = promoteNodeInText(g, gammaNested.id);
+    g = parseTextToGraph(promoted.text, 'indented');
+    expect(g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label)).toEqual([
+      'Alpha',
+      'Gamma',
+      'Beta',
+    ]);
+
+    // Clone Alpha subtree
+    const alphaId = Object.values(g.nodes).find((n) => n.label === 'Alpha')!.id;
+    const cloned = duplicateNodeInText(g, alphaId);
+    g = parseTextToGraph(cloned.text, 'indented');
+    const alphaCopy = Object.values(g.nodes).find((n) => n.label === 'Alpha (Copy)');
+    expect(alphaCopy).toBeDefined();
+    expect(alphaCopy?.childrenIds.length).toBe(1);
+
+    // Delete Alpha while keeping SubA
+    const unwrapped = deleteNodeFromText(g, Object.values(g.nodes).find((n) => n.label === 'Alpha')!.id, true);
+    g = parseTextToGraph(unwrapped.text, 'indented');
+    expect(g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label)).toContain('SubA');
+  });
+
+  it('scales cleanly to 2,000+ nodes in parser, mindmap, and spatial-grid radial layouts', () => {
+    const lines = ['MegaRepo/'];
+    for (let b = 0; b < 10; b++) {
+      lines.push(`  Domain_${b}/`);
+      for (let m = 0; m < 20; m++) {
+        lines.push(`    Module_${b}_${m}/`);
+        for (let f = 0; f < 9; f++) {
+          lines.push(`      file_${b}_${m}_${f}.ts :: exports fn_${f}`);
+        }
+      }
+    }
+    const bigText = lines.join('\n');
+
+    const t0 = performance.now();
+    const graph = parseTextToGraph(bigText, 'indented');
+    const mindmap = computeGraphLayout(graph, { mode: 'mindmap', compact: true });
+    const radial = computeGraphLayout(graph, { mode: 'radial', compact: true });
+    const elapsedMs = performance.now() - t0;
+
+    expect(graph.stats.totalNodes).toBe(2011);
+    expect(Object.keys(mindmap.nodes).length).toBe(2011);
+    expect(Object.keys(radial.nodes).length).toBe(2011);
+    expect(elapsedMs).toBeLessThan(1500);
   });
 });

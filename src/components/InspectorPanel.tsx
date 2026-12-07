@@ -1,8 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   ArrowUpRight,
   Check,
   Copy,
+  CopyPlus,
   Eye,
   Folder,
   Hash,
@@ -27,7 +32,11 @@ interface InspectorPanelProps {
   onAddChild: (parentId: string, label: string, kind: NodeKind) => void;
   onAddSibling: (siblingId: string, label: string, kind: NodeKind) => void;
   onUpdateNode: (nodeId: string, patch: NodeEditPatch) => void;
-  onDeleteNode: (nodeId: string) => void;
+  onDeleteNode: (nodeId: string, keepChildren?: boolean) => void;
+  onMoveOrder: (nodeId: string, direction: 'up' | 'down') => void;
+  onPromote: (nodeId: string) => void;
+  onDemote: (nodeId: string) => void;
+  onDuplicate: (nodeId: string) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -41,6 +50,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onAddSibling,
   onUpdateNode,
   onDeleteNode,
+  onMoveOrder,
+  onPromote,
+  onDemote,
+  onDuplicate,
 }) => {
   const node = graph.nodes[nodeId];
   const [labelDraft, setLabelDraft] = useState('');
@@ -248,8 +261,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {node.parentId && (
           <button
             type="button"
-            title="Delete node (Del)"
-            onClick={() => onDeleteNode(nodeId)}
+            title="Delete node & subtree (Del)"
+            onClick={() => onDeleteNode(nodeId, false)}
             style={{
               display: 'flex',
               alignItems: 'center',
@@ -266,6 +279,130 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </button>
         )}
       </div>
+
+      {/* Tree Reorder & Duplicate Bar */}
+      {node.parentId && (
+        <div
+          style={{
+            padding: '6px 14px',
+            borderBottom: `1px solid ${theme.surfaceBorder}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 4,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              title="Move up (Alt+Up)"
+              onClick={() => onMoveOrder(nodeId, 'up')}
+              style={{
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+                display: 'flex',
+              }}
+            >
+              <ArrowUp size={12} />
+            </button>
+            <button
+              type="button"
+              title="Move down (Alt+Down)"
+              onClick={() => onMoveOrder(nodeId, 'down')}
+              style={{
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+                display: 'flex',
+              }}
+            >
+              <ArrowDown size={12} />
+            </button>
+            <button
+              type="button"
+              title="Outdent / Promote (Alt+Left)"
+              onClick={() => onPromote(nodeId)}
+              style={{
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+                display: 'flex',
+              }}
+            >
+              <ArrowLeft size={12} />
+            </button>
+            <button
+              type="button"
+              title="Indent / Nest (Alt+Right)"
+              onClick={() => onDemote(nodeId)}
+              style={{
+                padding: '4px 6px',
+                borderRadius: 6,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+                display: 'flex',
+              }}
+            >
+              <ArrowRight size={12} />
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              title="Duplicate subtree (Ctrl+D)"
+              onClick={() => onDuplicate(nodeId)}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '4px 7px',
+                borderRadius: 6,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceElevated,
+                color: theme.textSecondary,
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <CopyPlus size={12} />
+              <span>Clone</span>
+            </button>
+
+            {node.childrenIds.length > 0 && (
+              <button
+                type="button"
+                title="Delete this node only (keep children)"
+                onClick={() => onDeleteNode(nodeId, true)}
+                style={{
+                  padding: '4px 7px',
+                  borderRadius: 6,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  backgroundColor: theme.surfaceElevated,
+                  color: theme.textMuted,
+                  fontSize: 10.5,
+                  cursor: 'pointer',
+                }}
+              >
+                Unwrap
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Body */}
       <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 15 }}>

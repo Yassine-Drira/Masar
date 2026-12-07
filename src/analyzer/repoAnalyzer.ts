@@ -422,7 +422,7 @@ export function analyzeRepoFiles(
             }
           } else {
             lines.push(`    ${folder}/`);
-            for (const g of group.slice(0, 15)) {
+            for (const g of group.slice(0, 100)) {
               lines.push(`      ${formatFileLine(g)}`);
             }
           }
@@ -462,7 +462,7 @@ export function analyzeRepoFiles(
         lines.push(`${pad}${dirName}/`);
         walkTree(childDir, indent + 1);
       }
-      for (const fileInfo of node.files.slice(0, 35)) {
+      for (const fileInfo of node.files.slice(0, 120)) {
         lines.push(`${pad}${formatFileLine(fileInfo)}`);
       }
     };

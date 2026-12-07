@@ -71,7 +71,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
       const resp = await fetch('/api/scan-repo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path: clean, maxFiles: 400 }),
+        body: JSON.stringify({ path: clean, maxFiles: 2000 }),
       });
       const data = (await resp.json()) as {
         repoName?: string;
@@ -122,7 +122,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
       const entries: RepoFileEntry[] = [];
 
       for (const file of Array.from(fileList)) {
-        if (entries.length >= 400) break;
+        if (entries.length >= 2000) break;
         const relFull =
           (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
         const rel = relFull.includes('/') ? relFull.slice(relFull.indexOf('/') + 1) : relFull;

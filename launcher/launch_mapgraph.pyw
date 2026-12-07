@@ -83,7 +83,7 @@ TEXT_EXTS = {
 }
 
 
-def scan_local_repo(repo_path: str, max_files: int = 400) -> dict:
+def scan_local_repo(repo_path: str, max_files: int = 2000) -> dict:
     resolved = Path(repo_path).expanduser().resolve()
     if not resolved.exists() or not resolved.is_dir():
         raise ValueError(f"Directory not found: {resolved}")

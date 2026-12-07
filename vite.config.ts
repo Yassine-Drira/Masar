@@ -53,7 +53,7 @@ const TEXT_EXTS = new Set([
   'sh',
 ]);
 
-function scanLocalRepo(repoPath: string, maxFiles = 400) {
+function scanLocalRepo(repoPath: string, maxFiles = 2000) {
   const resolved = path.resolve(repoPath);
   if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
     throw new Error(`Directory not found: ${resolved}`);

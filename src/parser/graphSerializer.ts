@@ -327,7 +327,8 @@ export function updateNodeInText(
 
 export function deleteNodeFromText(
   graph: MapGraph,
-  nodeId: string
+  nodeId: string,
+  keepChildren = false
 ): { text: string; fallbackSelectId: string | null } {
   const node = graph.nodes[nodeId];
   if (!node || !node.parentId) {
@@ -335,10 +336,141 @@ export function deleteNodeFromText(
   }
   const copy = cloneGraph(graph);
   const parent = copy.nodes[node.parentId];
-  if (parent) {
-    parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
+  const target = copy.nodes[nodeId];
+
+  if (parent && target) {
+    const idx = parent.childrenIds.indexOf(nodeId);
+    if (keepChildren && target.childrenIds.length > 0) {
+      for (const cid of target.childrenIds) {
+        if (copy.nodes[cid]) copy.nodes[cid].parentId = parent.id;
+      }
+      parent.childrenIds.splice(idx, 1, ...target.childrenIds);
+    } else {
+      parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
+    }
   }
   delete copy.nodes[nodeId];
   return { text: serializeGraphToText(copy), fallbackSelectId: node.parentId };
+}
+
+export function moveNodeOrderInText(
+  graph: MapGraph,
+  nodeId: string,
+  direction: 'up' | 'down'
+): { text: string; newPath: string[] } {
+  const node = graph.nodes[nodeId];
+  if (!node || !node.parentId) {
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+  }
+  const copy = cloneGraph(graph);
+  const parent = copy.nodes[node.parentId];
+  if (!parent) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  const idx = parent.childrenIds.indexOf(nodeId);
+  const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+  if (idx < 0 || swapIdx < 0 || swapIdx >= parent.childrenIds.length) {
+    return { text: serializeGraphToText(copy), newPath: node.path };
+  }
+
+  const tmp = parent.childrenIds[idx];
+  parent.childrenIds[idx] = parent.childrenIds[swapIdx];
+  parent.childrenIds[swapIdx] = tmp;
+
+  return { text: serializeGraphToText(copy), newPath: node.path };
+}
+
+export function promoteNodeInText(
+  graph: MapGraph,
+  nodeId: string
+): { text: string; newPath: string[] } {
+  const node = graph.nodes[nodeId];
+  if (!node || !node.parentId) {
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+  }
+  const copy = cloneGraph(graph);
+  const parent = copy.nodes[node.parentId];
+  if (!parent || !parent.parentId) {
+    return { text: serializeGraphToText(copy), newPath: node.path };
+  }
+  const grandParent = copy.nodes[parent.parentId];
+  if (!grandParent) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
+  const pIdx = grandParent.childrenIds.indexOf(parent.id);
+  grandParent.childrenIds.splice(pIdx + 1, 0, nodeId);
+  copy.nodes[nodeId].parentId = grandParent.id;
+
+  return { text: serializeGraphToText(copy), newPath: [...grandParent.path, node.label] };
+}
+
+export function demoteNodeInText(
+  graph: MapGraph,
+  nodeId: string
+): { text: string; newPath: string[] } {
+  const node = graph.nodes[nodeId];
+  if (!node || !node.parentId) {
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+  }
+  const copy = cloneGraph(graph);
+  const parent = copy.nodes[node.parentId];
+  if (!parent) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  const idx = parent.childrenIds.indexOf(nodeId);
+  if (idx <= 0) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  const prevSib = copy.nodes[parent.childrenIds[idx - 1]];
+  if (!prevSib) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  parent.childrenIds.splice(idx, 1);
+  prevSib.childrenIds.push(nodeId);
+  copy.nodes[nodeId].parentId = prevSib.id;
+
+  return { text: serializeGraphToText(copy), newPath: [...prevSib.path, node.label] };
+}
+
+export function duplicateNodeInText(
+  graph: MapGraph,
+  nodeId: string
+): { text: string; newPath: string[] } {
+  const node = graph.nodes[nodeId];
+  if (!node || !node.parentId) {
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+  }
+  const copy = cloneGraph(graph);
+  const parent = copy.nodes[node.parentId];
+  if (!parent) return { text: serializeGraphToText(copy), newPath: node.path };
+
+  let counter = 0;
+  const cloneSubtree = (
+    srcId: string,
+    newParentId: string,
+    parentPath: string[],
+    isRootClone: boolean
+  ): string => {
+    const src = copy.nodes[srcId];
+    counter++;
+    const clonedId = `dup_${Date.now()}_${counter}`;
+    const label = isRootClone ? `${src.label} (Copy)` : src.label;
+    const nodePath = [...parentPath, label];
+    const clonedChildren = src.childrenIds.map((cid) =>
+      cloneSubtree(cid, clonedId, nodePath, false)
+    );
+
+    copy.nodes[clonedId] = {
+      ...src,
+      id: clonedId,
+      label,
+      parentId: newParentId,
+      childrenIds: clonedChildren,
+      path: nodePath,
+    };
+    return clonedId;
+  };
+
+  const clonedRootId = cloneSubtree(nodeId, parent.id, parent.path, true);
+  const idx = parent.childrenIds.indexOf(nodeId);
+  parent.childrenIds.splice(idx + 1, 0, clonedRootId);
+
+  return { text: serializeGraphToText(copy), newPath: copy.nodes[clonedRootId].path };
 }
 

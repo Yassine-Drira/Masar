@@ -465,6 +465,7 @@ export function parseTextToGraph(
         },
       },
       orderedNodeIds: [emptyId],
+      subtreeCounts: { [emptyId]: 0 },
       crossLinks: [],
       unresolvedLinks: [],
       detectedFormat: resolvedFormat,
@@ -481,7 +482,10 @@ export function parseTextToGraph(
   }
 
   // Normalize depths so minimum depth starts at 0 and depth jumps are clamped to +1
-  const minDepth = Math.min(...parsedLines.map((l) => l.depth));
+  let minDepth = Infinity;
+  for (const l of parsedLines) {
+    if (l.depth < minDepth) minDepth = l.depth;
+  }
   const nodes: Record<string, MapNode> = {};
   const rootIds: string[] = [];
   const orderedNodeIds: string[] = [];
@@ -625,13 +629,22 @@ export function parseTextToGraph(
     finalRootIds = [virtualId];
   }
 
-  // Resolve cross-links deterministically by exact label, case-insensitive label, or path suffix
+  // Resolve cross-links deterministically by exact label, case-insensitive label, or 2-segment path suffix (O(1) indexed)
   const labelIndex = new Map<string, string[]>();
+  const suffixIndex = new Map<string, string[]>();
   for (const id of orderedNodeIds) {
-    const key = nodes[id].label.toLowerCase();
+    const n = nodes[id];
+    const key = n.label.toLowerCase();
     const list = labelIndex.get(key) ?? [];
     list.push(id);
     labelIndex.set(key, list);
+
+    if (n.path.length >= 2) {
+      const twoSeg = `${n.path[n.path.length - 2]}/${n.label}`.toLowerCase();
+      const sList = suffixIndex.get(twoSeg) ?? [];
+      sList.push(id);
+      suffixIndex.set(twoSeg, sList);
+    }
   }
 
   const crossLinks: CrossLink[] = [];
@@ -641,11 +654,10 @@ export function parseTextToGraph(
     const query = pending.target.replace(/\/$/, '').trim().toLowerCase();
     let matchedId: string | undefined;
 
-    const exact = labelIndex.get(query);
+    const exact = labelIndex.get(query) ?? suffixIndex.get(query);
     if (exact && exact.length > 0) {
       matchedId = exact.find((candidate) => candidate !== pending.sourceId) ?? exact[0];
-    } else {
-      // Fallback: match by path suffix
+    } else if (query.includes('/')) {
       for (const id of orderedNodeIds) {
         const pathStr = nodes[id].path.join('/').toLowerCase();
         if (pathStr.endsWith(query) && id !== pending.sourceId) {
@@ -671,6 +683,17 @@ export function parseTextToGraph(
     }
   }
 
+  // Precompute descendant counts in single O(N) bottom-up pass (reverse DFS order)
+  const subtreeCounts: Record<string, number> = {};
+  for (let i = orderedNodeIds.length - 1; i >= 0; i--) {
+    const id = orderedNodeIds[i];
+    let count = 0;
+    for (const cid of nodes[id].childrenIds) {
+      count += 1 + (subtreeCounts[cid] ?? 0);
+    }
+    subtreeCounts[id] = count;
+  }
+
   // Compute deterministic statistics
   let maxDepth = 0;
   let folderCount = 0;
@@ -689,6 +712,7 @@ export function parseTextToGraph(
     rootIds: finalRootIds,
     nodes,
     orderedNodeIds,
+    subtreeCounts,
     crossLinks,
     unresolvedLinks,
     detectedFormat: resolvedFormat,
