@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { analyzeRepoFiles } from '../src/analyzer/repoAnalyzer';
+import { WORKSPACE_TREE_TEMPLATE } from '../src/data/presets';
+import {
+  exportToInteractiveHTML,
+  exportToMarkdown,
+  exportToMermaid,
+  exportToObsidianCanvas,
+  exportToSVG,
+} from '../src/exporters/exporters';
+import { computeGraphLayout } from '../src/layout/deterministicLayout';
+import {
+  addChildNodeToText,
+  addSiblingNodeToText,
+  deleteNodeFromText,
+  updateNodeInText,
+} from '../src/parser/graphSerializer';
+import { parseTextToGraph } from '../src/parser/universalParser';
+import { THEMES } from '../src/themes/palettes';
+
+describe('Universal Deterministic Parser & Layout', () => {
+  it('parses workspace ASCII tree identically across runs (100% deterministic)', () => {
+    const g1 = parseTextToGraph(WORKSPACE_TREE_TEMPLATE, 'auto');
+    const g2 = parseTextToGraph(WORKSPACE_TREE_TEMPLATE, 'auto');
+
+    expect(g1.detectedFormat).toBe('ascii-tree');
+    expect(g1).toEqual(g2);
+    expect(g1.stats.totalNodes).toBeGreaterThan(35);
+    expect(g1.crossLinks.length).toBe(2);
+
+    const root = g1.nodes[g1.rootIds[0]];
+    expect(root.label).toBe('Workspace');
+    expect(root.note).toContain('Modular Root');
+
+    const arabicNode = Object.values(g1.nodes).find((n) => n.label.includes('ملخص'));
+    expect(arabicNode).toBeDefined();
+    expect(arabicNode?.kind).toBe('file');
+    expect(arabicNode?.extension).toBe('pdf');
+  });
+
+  it('parses Markdown with WikiLinks, tasks, !colors, and @tags deterministically', () => {
+    const md = `# System Map
+## Backend !violet @core
+- API Gateway [v2] :: Routes traffic -> Auth
+  - [x] Rate Limiting
+- Auth :: JWT + OAuth2 [[API Gateway]]`;
+
+    const graph = parseTextToGraph(md, 'auto');
+    expect(graph.detectedFormat).toBe('markdown');
+    expect(graph.crossLinks.length).toBe(2);
+
+    const backend = Object.values(graph.nodes).find((n) => n.label === 'Backend');
+    expect(backend?.branchColor).toBe('violet');
+    expect(backend?.tags).toContain('core');
+
+    const rateLimit = Object.values(graph.nodes).find((n) => n.label === 'Rate Limiting');
+    expect(rateLimit?.kind).toBe('task');
+    expect(rateLimit?.checked).toBe(true);
+  });
+
+  it('produces zero-overlap deterministic layouts in mindmap, radial, and hierarchy modes', () => {
+    const graph = parseTextToGraph(WORKSPACE_TREE_TEMPLATE);
+    const l1 = computeGraphLayout(graph, { mode: 'mindmap', compact: true });
+    const l2 = computeGraphLayout(graph, { mode: 'mindmap', compact: true });
+    expect(l1).toEqual(l2);
+
+    const radial = computeGraphLayout(graph, { mode: 'radial', compact: true });
+    expect(Object.keys(radial.nodes).length).toBe(graph.stats.totalNodes);
+
+    const hierarchy = computeGraphLayout(graph, { mode: 'hierarchy', compact: true });
+    expect(Object.keys(hierarchy.nodes).length).toBe(graph.stats.totalNodes);
+
+    for (const layout of [l1, radial, hierarchy]) {
+      const boxes = Object.values(layout.nodes);
+      for (let i = 0; i < boxes.length; i++) {
+        for (let j = i + 1; j < boxes.length; j++) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlaps = !(
+            a.x + a.width <= b.x ||
+            b.x + b.width <= a.x ||
+            a.y + a.height <= b.y ||
+            b.y + b.height <= a.y
+          );
+          expect(overlaps, `Overlap in ${layout.mode} between ${a.id} and ${b.id}`).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('exports valid Obsidian Canvas, Mermaid, Markdown, SVG, and Interactive HTML', () => {
+    const graph = parseTextToGraph(WORKSPACE_TREE_TEMPLATE);
+    const layout = computeGraphLayout(graph, { mode: 'mindmap', compact: true });
+    const theme = THEMES['obsidian-night'];
+
+    const canvas = JSON.parse(exportToObsidianCanvas(graph, layout));
+    expect(canvas.nodes.length).toBe(graph.stats.totalNodes);
+    expect(canvas.edges.length).toBe(layout.edges.length + layout.crossEdges.length);
+
+    const mermaid = exportToMermaid(graph);
+    expect(mermaid).toContain('flowchart LR');
+    expect(mermaid).toContain('classDef cyan');
+
+    const md = exportToMarkdown(graph);
+    expect(md).toContain('# Workspace');
+
+    const svg = exportToSVG(graph, layout, theme);
+    expect(svg).toContain('<svg');
+    expect(svg).toContain('core-engine');
+
+    const html = exportToInteractiveHTML(graph, layout, theme);
+    expect(html).toContain('<!doctype html>');
+  });
+
+  it('supports visual CRUD mutations (add child/sibling, update, delete) deterministically', () => {
+    const base = parseTextToGraph(WORKSPACE_TREE_TEMPLATE, 'auto');
+    const rootId = base.rootIds[0];
+
+    const added = addChildNodeToText(base, rootId, '06_Experiments', 'folder');
+    const gAdded = parseTextToGraph(added.text, 'auto');
+    const expNode = Object.values(gAdded.nodes).find((n) => n.label === '06_Experiments');
+    expect(expNode).toBeDefined();
+    expect(expNode?.kind).toBe('folder');
+
+    const sib = addSiblingNodeToText(gAdded, expNode!.id, '07_Archive', 'topic');
+    const gSib = parseTextToGraph(sib.text, 'auto');
+    const archNode = Object.values(gSib.nodes).find((n) => n.label === '07_Archive');
+    expect(archNode).toBeDefined();
+
+    const updated = updateNodeInText(gSib, archNode!.id, {
+      note: 'Cold storage',
+      colorOverride: 'rose',
+      tags: ['cold'],
+      addCrossLinkTargetId: expNode!.id,
+    });
+    const gUpdated = parseTextToGraph(updated.text, 'auto');
+    const archUpdated = Object.values(gUpdated.nodes).find((n) => n.label === '07_Archive');
+    expect(archUpdated?.branchColor).toBe('rose');
+    expect(archUpdated?.tags).toContain('cold');
+    expect(archUpdated?.note).toContain('Cold storage');
+
+    const deleted = deleteNodeFromText(gUpdated, archUpdated!.id);
+    const gDeleted = parseTextToGraph(deleted.text, 'auto');
+    expect(Object.values(gDeleted.nodes).find((n) => n.label === '07_Archive')).toBeUndefined();
+  });
+
+  it('analyzes a repository into Architecture Layers and Dependency Tree with real imports', () => {
+    const sampleRepo = [
+      {
+        path: 'package.json',
+        content: JSON.stringify({ dependencies: { react: '^18.3.1' }, devDependencies: { vite: '^6.0.0' } }),
+      },
+      {
+        path: 'src/main.tsx',
+        content: `import App from './App';`,
+      },
+      {
+        path: 'src/App.tsx',
+        content: `import { parse } from './core/parser';\nexport function App() {}`,
+      },
+      {
+        path: 'src/core/parser.ts',
+        content: `export function parse() {}\nexport class Node {}`,
+      },
+      {
+        path: 'node_modules/ignored/index.js',
+        content: `export const x = 1;`,
+      },
+    ];
+
+    const arch = analyzeRepoFiles('DemoRepo', sampleRepo, 'architecture');
+    expect(arch.detectedStack).toContain('React');
+    expect(arch.detectedStack).toContain('Vite');
+    expect(arch.fileCount).toBe(4);
+    expect(arch.dependencyLinkCount).toBeGreaterThanOrEqual(2);
+
+    const parsedArch = parseTextToGraph(arch.mapText, 'indented');
+    expect(parsedArch.crossLinks.length).toBeGreaterThanOrEqual(2);
+
+    const tree = analyzeRepoFiles('DemoRepo', sampleRepo, 'codebase');
+    const parsedTree = parseTextToGraph(tree.mapText, 'indented');
+    expect(parsedTree.crossLinks.length).toBeGreaterThanOrEqual(2);
+  });
+});

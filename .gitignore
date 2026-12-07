@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+dist-cli/
+*.tsbuildinfo
+
+# Logs & OS files
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
+
+# Editor local state
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Temporary screenshots / local exports
+*.local.html
+*.local.canvas
+

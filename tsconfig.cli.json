@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "outDir": "dist-cli",
+    "rootDir": "src",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true
+  },
+  "include": [
+    "src/cli.ts",
+    "src/types/graph.ts",
+    "src/parser/universalParser.ts",
+    "src/layout/deterministicLayout.ts",
+    "src/themes/palettes.ts",
+    "src/exporters/exporters.ts"
+  ]
+}
+

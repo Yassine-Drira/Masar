@@ -1,0 +1,44 @@
+{
+  "name": "mapgraph-studio",
+  "version": "1.0.0",
+  "description": "Deterministic text-to-graph studio and local repository architecture visualizer with Obsidian Canvas, Notion, Mermaid, SVG, and interactive HTML exports.",
+  "license": "MIT",
+  "author": "Yassine Drira",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Yassine-Drira/MapGrapg.git"
+  },
+  "keywords": [
+    "mindmap",
+    "graph",
+    "obsidian-canvas",
+    "notion",
+    "mermaid",
+    "repository-architecture",
+    "deterministic",
+    "memorization"
+  ],
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "build:cli": "esbuild src/cli.ts --bundle --platform=node --format=esm --outfile=dist-cli/cli.mjs",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "cli": "node dist-cli/cli.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
+  }
+}
