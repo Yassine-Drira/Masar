@@ -13,6 +13,12 @@ import { computeGraphLayout } from '../src/layout/deterministicLayout';
 import { GalaxyPhysicsEngine } from '../src/layout/galaxySimulation';
 import { buildScaffoldEntries, buildStarterFileContent } from '../src/utils/fileScaffold';
 import {
+  buildPrintableDocumentHtml,
+  parseDocumentBlocks,
+  renderMarkdownBodyHtml,
+  serializeDocumentBlocks,
+} from '../src/utils/markdownDoc';
+import {
   addChildNodeToText,
   addRootNodeToText,
   addSiblingNodeToText,
@@ -548,5 +554,39 @@ describe('Universal Deterministic Parser & Layout', () => {
     const goals2Id = g.rootIds.find((id) => g.nodes[id].label === 'Goals 2')!;
     g = parseTextToGraph(deleteNodeFromText(g, goals2Id).text, 'indented');
     expect(g.rootIds.length).toBe(2);
+  });
+
+  it('parses interleaved text/image blocks, sanitizes markdown HTML, and renders PDF-ready HTML', () => {
+    const md = [
+      '# Prompt Guide',
+      'Some description with **bold** and [[TargetDoc]]',
+      '![Leaderboard Banner|75](mg-asset://img_123.png)',
+      '- [x] Completed step',
+      '- [ ] Pending step <script>alert(1)</script>',
+    ].join('\n');
+
+    const blocks = parseDocumentBlocks(md);
+    expect(blocks.some((b) => b.type === 'image' && b.alt === 'Leaderboard Banner' && b.widthPct === 75)).toBe(true);
+    expect(serializeDocumentBlocks(blocks)).toContain('![Leaderboard Banner|75](mg-asset://img_123.png)');
+
+    const resolver = (s: string) => (s === 'mg-asset://img_123.png' ? 'data:image/png;base64,AAAA' : '');
+    const body = renderMarkdownBodyHtml(md, resolver);
+    expect(body).toContain('<img src="data:image/png;base64,AAAA"');
+    expect(body).toContain('max-width:75%');
+    expect(body).toContain('mg-wikilink');
+    expect(body).not.toContain('<script>');
+
+    const printable = buildPrintableDocumentHtml({
+      title: 'Prompt Guide',
+      pathLabel: 'Workspace/Prompt Guide',
+      tags: ['docs'],
+      markdown: md,
+      resolveSrc: resolver,
+      options: { pageSize: 'A4', marginMm: 18, theme: 'light', includeHeader: true },
+    });
+    expect(printable).toContain('size: A4;');
+    expect(printable).toContain('margin: 18mm;');
+    expect(printable).toContain('Prompt Guide');
+    expect(printable).toContain('data:image/png;base64,AAAA');
   });
 });

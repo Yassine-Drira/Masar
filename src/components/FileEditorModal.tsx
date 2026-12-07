@@ -1,18 +1,32 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Check,
   Code2,
-  Eye,
   FileCode2,
+  FileDown,
+  FileText,
   HardDrive,
+  ImagePlus,
   Link2,
+  Maximize2,
   Save,
   Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { StudioTheme } from '../themes/palettes';
 import { MapGraph, MapNode } from '../types/graph';
 import { buildStarterFileContent } from '../utils/fileScaffold';
+import {
+  buildPrintableDocumentHtml,
+  DocBlock,
+  parseDocumentBlocks,
+  PdfExportOptions,
+  renderMarkdownBodyHtml,
+  resolveImageDisplaySrc,
+  serializeDocumentBlocks,
+} from '../utils/markdownDoc';
 
 interface FileEditorModalProps {
   theme: StudioTheme;
@@ -21,11 +35,31 @@ interface FileEditorModalProps {
   node: MapNode | null;
   baseFolder?: string;
   draftContent?: string;
+  fileAssets?: Record<string, string>;
   onClose: () => void;
   onSaveDraft: (nodePathKey: string, content: string) => void;
+  onSaveAsset: (assetId: string, dataUrl: string) => void;
   onWriteDisk: (node: MapNode, content: string) => Promise<{ ok: boolean; path?: string; error?: string }>;
   onAttachDependency: (sourceId: string, targetId: string) => void;
   onRemoveDependency: (sourceId: string, linkId: string) => void;
+}
+
+type EditorViewMode = 'live' | 'reading' | 'source';
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+    reader.onerror = () => reject(new Error('Failed to read image data'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function fetchUrlAsDataUrl(url: string): Promise<string> {
+  const resp = await fetch(url);
+  if (!resp.ok) return '';
+  const blob = await resp.blob();
+  return readBlobAsDataUrl(blob);
 }
 
 export const FileEditorModal: React.FC<FileEditorModalProps> = ({
@@ -35,8 +69,10 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
   node,
   baseFolder,
   draftContent,
+  fileAssets = {},
   onClose,
   onSaveDraft,
+  onSaveAsset,
   onWriteDisk,
   onAttachDependency,
   onRemoveDependency,
@@ -49,20 +85,65 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
   const [diskExists, setDiskExists] = useState(false);
   const [resolvedPath, setResolvedPath] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [previewMode, setPreviewMode] = useState(false);
+  const [viewMode, setViewMode] = useState<EditorViewMode>('live');
   const [depQuery, setDepQuery] = useState('');
   const [depPickerOpen, setDepPickerOpen] = useState(false);
 
+  // Obsidian-style Export to PDF popover & lightbox
+  const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>({
+    pageSize: 'A4',
+    marginMm: 18,
+    theme: 'light',
+    includeHeader: true,
+  });
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
+
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const activeBlockRef = useRef<{ blockId: string; el: HTMLTextAreaElement } | null>(null);
+
   const pathKey = node ? node.path.join('/') : '';
+
+  const isCodeFile = useMemo(() => {
+    const ext = (node?.extension ?? node?.label.split('.').pop() ?? '').toLowerCase();
+    return new Set([
+      'ts',
+      'tsx',
+      'js',
+      'jsx',
+      'py',
+      'pyw',
+      'json',
+      'yaml',
+      'yml',
+      'toml',
+      'css',
+      'html',
+      'sql',
+      'cpp',
+      'c',
+      'h',
+      'rs',
+      'go',
+      'java',
+      'kt',
+      'sh',
+      'bat',
+    ]).has(ext);
+  }, [node?.extension, node?.label]);
 
   useEffect(() => {
     if (!isOpen || !node) return;
     let cancelled = false;
     setIsBinary(false);
     setStatusMsg(null);
-    setPreviewMode(false);
+    setViewMode(isCodeFile ? 'source' : 'live');
     setDepQuery('');
     setDepPickerOpen(false);
+    setPdfModalOpen(false);
+    setLightboxSrc(null);
 
     if (!baseFolder) {
       const seed = draftContent !== undefined ? draftContent : buildStarterFileContent(node, graph);
@@ -129,7 +210,9 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [baseFolder, draftContent, graph, isOpen, node]);
+  }, [baseFolder, draftContent, graph, isCodeFile, isOpen, node]);
+
+  const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
 
   const outgoingLinks = useMemo(
     () => (node ? graph.crossLinks.filter((l) => l.sourceId === node.id) : []),
@@ -154,26 +237,205 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
 
   const isDirty = content !== initialContent;
 
-  const handleSave = async (writeToDisk: boolean) => {
-    if (!node || isBinary) return;
-    onSaveDraft(pathKey, content);
-    if (!writeToDisk || !baseFolder) {
-      setInitialContent(content);
-      setStatusMsg('Saved draft in workspace map');
-      return;
+  const insertImageMarkdownAtCursor = useCallback(
+    (mdLine: string, targetTextarea?: HTMLTextAreaElement | null, activeBlockId?: string) => {
+      if (viewMode === 'live' && activeBlockId) {
+        const blockIdx = blocks.findIndex((b) => b.id === activeBlockId);
+        if (blockIdx >= 0 && blocks[blockIdx].type === 'text') {
+          const tb = blocks[blockIdx];
+          const el = targetTextarea;
+          const pos = el ? el.selectionStart ?? tb.value.length : tb.value.length;
+          const before = tb.value.slice(0, pos).trimEnd();
+          const after = tb.value.slice(pos).trimStart();
+          const updated = [before, mdLine, after].filter((x) => x !== undefined && x !== '').join('\n\n');
+          const nextBlocks = blocks.map((b, i) => (i === blockIdx ? { ...tb, value: updated } : b));
+          setContent(serializeDocumentBlocks(nextBlocks));
+          return;
+        }
+      }
+
+      if (viewMode === 'source' && sourceTextareaRef.current) {
+        const el = sourceTextareaRef.current;
+        const start = el.selectionStart ?? content.length;
+        const end = el.selectionEnd ?? content.length;
+        const prefix = start > 0 && content[start - 1] !== '\n' ? '\n\n' : '';
+        const suffix = end < content.length && content[end] !== '\n' ? '\n\n' : '\n';
+        const next = `${content.slice(0, start)}${prefix}${mdLine}${suffix}${content.slice(end)}`;
+        setContent(next);
+        return;
+      }
+
+      setContent((prev) => `${prev.trimEnd()}\n\n${mdLine}\n`);
+    },
+    [blocks, content, viewMode]
+  );
+
+  const attachImageBlob = useCallback(
+    async (file: File | Blob, labelHint?: string, targetTextarea?: HTMLTextAreaElement | null, activeBlockId?: string) => {
+      if (isBinary) return;
+      const dataUrl = await readBlobAsDataUrl(file);
+      if (!dataUrl.startsWith('data:image/')) return;
+
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const extMatch = dataUrl.match(/^data:image\/([a-zA-Z0-9+]+);/);
+      const ext = extMatch?.[1] === 'jpeg' ? 'jpg' : extMatch?.[1] || 'png';
+      const rawName = labelHint && labelHint !== 'image.png' ? labelHint : `screenshot-${stamp}.${ext}`;
+      const cleanAlt = rawName.replace(/\.[^.]+$/, '');
+
+      if (baseFolder) {
+        try {
+          const resp = await fetch('/api/save-asset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rootPath: baseFolder,
+              fileName: rawName,
+              dataBase64: dataUrl,
+            }),
+          });
+          const res = (await resp.json()) as { ok?: boolean; relPath?: string; error?: string };
+          if (resp.ok && res.ok && res.relPath) {
+            insertImageMarkdownAtCursor(`![${cleanAlt}](${res.relPath})`, targetTextarea, activeBlockId);
+            setStatusMsg(`Attached image -> ${res.relPath}`);
+            return;
+          }
+        } catch {
+          // fallback cleanly to embedded workspace asset store
+        }
+      }
+
+      const assetId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      onSaveAsset(assetId, dataUrl);
+      insertImageMarkdownAtCursor(`![${cleanAlt}](mg-asset://${assetId})`, targetTextarea, activeBlockId);
+      setStatusMsg('Attached screenshot to document');
+    },
+    [baseFolder, insertImageMarkdownAtCursor, isBinary, onSaveAsset]
+  );
+
+  const handlePasteEvent = useCallback(
+    (e: React.ClipboardEvent<HTMLTextAreaElement>, blockId?: string) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            void attachImageBlob(file, file.name, e.currentTarget, blockId);
+            return;
+          }
+        }
+      }
+    },
+    [attachImageBlob]
+  );
+
+  const handleSave = useCallback(
+    async (writeToDisk: boolean) => {
+      if (!node || isBinary) return;
+      onSaveDraft(pathKey, content);
+      if (!writeToDisk || !baseFolder) {
+        setInitialContent(content);
+        setStatusMsg('Saved draft in workspace map');
+        return;
+      }
+      setSaving(true);
+      const res = await onWriteDisk(node, content);
+      setSaving(false);
+      if (res.ok) {
+        setInitialContent(content);
+        setDiskExists(true);
+        if (res.path) setResolvedPath(res.path);
+        setStatusMsg('Saved to disk');
+      } else {
+        setStatusMsg(res.error || 'Failed to write file');
+      }
+    },
+    [baseFolder, content, isBinary, node, onSaveDraft, onWriteDisk, pathKey]
+  );
+
+  const handleExportPdf = useCallback(async () => {
+    if (!node) return;
+    setExportingPdf(true);
+    try {
+      // Pre-resolve any disk asset URLs into inline data URLs so exported PDFs are 100% self-contained
+      const resolvedMap = new Map<string, string>();
+      const imgRe = /!\[[^\]]*\]\(([^)]+)\)/g;
+      const refs = Array.from(content.matchAll(imgRe)).map((m) => m[1].trim());
+      await Promise.all(
+        refs.map(async (raw) => {
+          if (resolvedMap.has(raw)) return;
+          if (raw.startsWith('mg-asset://')) {
+            const key = raw.slice('mg-asset://'.length);
+            resolvedMap.set(raw, fileAssets[key] ?? '');
+          } else if (raw.startsWith('.mapgraph-assets/') && baseFolder) {
+            const url = `/api/read-asset?rootPath=${encodeURIComponent(baseFolder)}&rel=${encodeURIComponent(raw)}`;
+            const dataUrl = await fetchUrlAsDataUrl(url).catch(() => '');
+            resolvedMap.set(raw, dataUrl || url);
+          } else {
+            resolvedMap.set(raw, resolveImageDisplaySrc(raw, baseFolder, fileAssets));
+          }
+        })
+      );
+
+      const printableHtml = buildPrintableDocumentHtml({
+        title: node.label,
+        pathLabel: resolvedPath || pathKey,
+        tags: node.tags,
+        markdown: content,
+        resolveSrc: (raw) => resolvedMap.get(raw.trim()) ?? resolveImageDisplaySrc(raw, baseFolder, fileAssets),
+        options: pdfOptions,
+      });
+
+      const resp = await fetch('/api/export-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ html: printableHtml }),
+      });
+
+      if (resp.ok && resp.headers.get('Content-Type')?.includes('application/pdf')) {
+        const blob = await resp.blob();
+        const dlUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = dlUrl;
+        const safeFile = node.label.replace(/[\\/:*?"<>|]/g, '-').replace(/\.[^.]+$/, '') || 'document';
+        a.download = `${safeFile}.pdf`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+        setPdfModalOpen(false);
+        setStatusMsg(`Exported ${safeFile}.pdf`);
+        return;
+      }
+
+      // Clean fallback via hidden print iframe (triggers native Save as PDF without popup blocking)
+      const iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      document.body.appendChild(iframe);
+      const idoc = iframe.contentWindow?.document;
+      if (idoc) {
+        idoc.open();
+        idoc.write(printableHtml);
+        idoc.close();
+        setTimeout(() => {
+          iframe.contentWindow?.focus();
+          iframe.contentWindow?.print();
+          setTimeout(() => document.body.removeChild(iframe), 2000);
+        }, 250);
+      }
+      setPdfModalOpen(false);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'PDF export failed');
+    } finally {
+      setExportingPdf(false);
     }
-    setSaving(true);
-    const res = await onWriteDisk(node, content);
-    setSaving(false);
-    if (res.ok) {
-      setInitialContent(content);
-      setDiskExists(true);
-      if (res.path) setResolvedPath(res.path);
-      setStatusMsg('Saved to disk');
-    } else {
-      setStatusMsg(res.error || 'Failed to write file');
-    }
-  };
+  }, [baseFolder, content, fileAssets, node, pathKey, pdfOptions, resolvedPath]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -182,57 +444,111 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
         e.preventDefault();
         void handleSave(Boolean(baseFolder));
       } else if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
+        if (lightboxSrc) {
+          setLightboxSrc(null);
+        } else if (pdfModalOpen) {
+          setPdfModalOpen(false);
+        } else {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, [baseFolder, handleSave, isOpen, lightboxSrc, onClose, pdfModalOpen]);
+
+  const readingHtml = useMemo(
+    () =>
+      viewMode === 'reading'
+        ? renderMarkdownBodyHtml(content, (raw) => resolveImageDisplaySrc(raw, baseFolder, fileAssets))
+        : '',
+    [baseFolder, content, fileAssets, viewMode]
+  );
 
   if (!isOpen || !node) return null;
 
   const lineCount = content ? content.split('\n').length : 0;
+  const imageCount = blocks.filter((b) => b.type === 'image').length;
+
+  const updateBlock = (blockId: string, patch: Partial<DocBlock>) => {
+    const next = blocks.map((b) => (b.id === blockId ? ({ ...b, ...patch } as DocBlock) : b));
+    setContent(serializeDocumentBlocks(next));
+  };
+
+  const removeBlock = (blockId: string) => {
+    const next = blocks.filter((b) => b.id !== blockId);
+    setContent(serializeDocumentBlocks(next));
+  };
 
   return (
     <div
       onClick={onClose}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        const files = e.dataTransfer?.files;
+        if (!files || files.length === 0) return;
+        for (const f of Array.from(files)) {
+          if (f.type.startsWith('image/')) {
+            e.preventDefault();
+            e.stopPropagation();
+            void attachImageBlob(f, f.name, activeBlockRef.current?.el, activeBlockRef.current?.blockId);
+            return;
+          }
+        }
+      }}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 80,
-        backgroundColor: 'rgba(2, 6, 17, 0.74)',
+        backgroundColor: 'rgba(2, 6, 17, 0.78)',
         backdropFilter: 'blur(6px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding: 18,
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 'min(920px, 95vw)',
-          height: 'min(700px, 88vh)',
+          width: 'min(980px, 95vw)',
+          height: 'min(760px, 90vh)',
           backgroundColor: theme.surfaceBg,
           border: `1px solid ${theme.surfaceBorder}`,
           borderRadius: 16,
-          boxShadow: '0 28px 64px rgba(0,0,0,0.55)',
+          boxShadow: '0 28px 64px rgba(0,0,0,0.58)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          position: 'relative',
         }}
       >
+        {/* Hidden File Picker for + Attach Image */}
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              void attachImageBlob(file, file.name, activeBlockRef.current?.el, activeBlockRef.current?.blockId);
+            }
+            e.target.value = '';
+          }}
+        />
+
         {/* Header */}
         <div
           style={{
-            padding: '12px 16px',
+            padding: '11px 16px',
             borderBottom: `1px solid ${theme.surfaceBorder}`,
             backgroundColor: theme.surfaceElevated,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: 10,
+            flexWrap: 'wrap',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
@@ -278,26 +594,96 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              onClick={() => setPreviewMode((p) => !p)}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                padding: '5px 9px',
-                borderRadius: 8,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceBg,
-                color: theme.textSecondary,
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              {previewMode ? <Code2 size={13} /> : <Eye size={13} />}
-              <span>{previewMode ? 'Edit' : 'Preview'}</span>
-            </button>
+            {/* Obsidian-style Live / Reading / Source mode switcher */}
+            {!isBinary && (
+              <div
+                style={{
+                  display: 'flex',
+                  backgroundColor: theme.surfaceBg,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  borderRadius: 8,
+                  padding: 2,
+                }}
+              >
+                {(
+                  [
+                    { id: 'live', label: 'Live Doc', icon: <FileText size={12} /> },
+                    { id: 'reading', label: 'Reading', icon: <BookOpen size={12} /> },
+                    { id: 'source', label: 'Source', icon: <Code2 size={12} /> },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setViewMode(m.id)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      padding: '4px 8px',
+                      borderRadius: 6,
+                      border: 'none',
+                      backgroundColor: viewMode === m.id ? theme.surfaceElevated : 'transparent',
+                      color: viewMode === m.id ? '#22d3ee' : theme.textMuted,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {m.icon}
+                    <span>{m.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {!isBinary && (
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                title="Attach photo/screenshot (or simply press Ctrl+V anywhere in document)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 9px',
+                  borderRadius: 8,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.textPrimary,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+              >
+                <ImagePlus size={13} style={{ color: '#a78bfa' }} />
+                <span>Photo</span>
+              </button>
+            )}
+
+            {!isBinary && (
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen((o) => !o)}
+                title="Export full document + screenshots to PDF (Obsidian style)"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  padding: '5px 10px',
+                  borderRadius: 8,
+                  border: '1px solid rgba(251, 191, 36, 0.45)',
+                  backgroundColor: 'rgba(251, 191, 36, 0.12)',
+                  color: '#fbbf24',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <FileDown size={13} />
+                <span>Export PDF</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -324,9 +710,9 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
                   ? 'Saving...'
                   : baseFolder
                     ? diskExists
-                      ? 'Save to Disk (Ctrl+S)'
-                      : 'Create & Save to Disk'
-                    : 'Save Draft (Ctrl+S)'}
+                      ? 'Save (Ctrl+S)'
+                      : 'Create & Save'
+                    : 'Save Draft'}
               </span>
             </button>
 
@@ -346,10 +732,10 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           </div>
         </div>
 
-        {/* Dependency Bar: Attach / View Dependencies directly while editing file */}
+        {/* Dependency Bar */}
         <div
           style={{
-            padding: '8px 16px',
+            padding: '7px 16px',
             borderBottom: `1px solid ${theme.surfaceBorder}`,
             display: 'flex',
             alignItems: 'center',
@@ -498,6 +884,10 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
             )}
           </div>
 
+          <span style={{ marginLeft: 'auto', fontSize: 10.5, color: theme.textMuted }}>
+            Tip: Press <kbd style={{ padding: '1px 4px', borderRadius: 4, border: `1px solid ${theme.surfaceBorder}` }}>Ctrl+V</kbd> to paste screenshots inline
+          </span>
+
           <button
             type="button"
             onClick={() => {
@@ -506,7 +896,6 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
             }}
             title="Insert starter template & dependency header"
             style={{
-              marginLeft: 'auto',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 4,
@@ -521,43 +910,236 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
             }}
           >
             <Sparkles size={11} />
-            <span>Insert Starter / Links</span>
+            <span>Starter</span>
           </button>
         </div>
 
-        {/* Body */}
-        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', padding: 14 }}>
+        {/* Document Body */}
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            padding: 16,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: viewMode === 'source' ? 'stretch' : 'center',
+          }}
+        >
           {loading ? (
             <div style={{ margin: 'auto', fontSize: 13, color: theme.textMuted }}>Loading file...</div>
           ) : isBinary ? (
             <div style={{ margin: 'auto', textAlign: 'center', color: theme.textSecondary, fontSize: 13 }}>
               Binary file detected — open with an external app from the Inspector panel.
             </div>
-          ) : previewMode ? (
-            <pre
+          ) : viewMode === 'reading' ? (
+            <div
               dir="auto"
               style={{
-                flex: 1,
-                margin: 0,
-                padding: 14,
-                borderRadius: 10,
+                width: '100%',
+                maxWidth: 780,
+                padding: '22px 26px',
+                borderRadius: 12,
                 backgroundColor: theme.surfaceElevated,
                 border: `1px solid ${theme.surfaceBorder}`,
                 color: theme.textPrimary,
-                fontSize: 13,
-                lineHeight: 1.65,
-                whiteSpace: 'pre-wrap',
-                overflowY: 'auto',
-                fontFamily: 'inherit',
+                fontSize: 14,
+                lineHeight: 1.7,
+              }}
+              dangerouslySetInnerHTML={{
+                __html:
+                  readingHtml || `<p style="color:${theme.textMuted}">(Empty document — switch to Live Doc to write or Ctrl+V paste images)</p>`,
+              }}
+            />
+          ) : viewMode === 'live' ? (
+            <div
+              style={{
+                width: '100%',
+                maxWidth: 780,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                padding: '18px 22px',
+                borderRadius: 12,
+                backgroundColor: theme.surfaceElevated,
+                border: `1px solid ${theme.surfaceBorder}`,
+                minHeight: '100%',
               }}
             >
-              {content || '(Empty file)'}
-            </pre>
+              {blocks.map((block) =>
+                block.type === 'text' ? (
+                  <textarea
+                    key={block.id}
+                    dir="auto"
+                    value={block.value}
+                    rows={Math.max(2, block.value.split('\n').length + 1)}
+                    onFocus={(e) => {
+                      activeBlockRef.current = { blockId: block.id, el: e.currentTarget };
+                    }}
+                    onChange={(e) => updateBlock(block.id, { value: e.target.value })}
+                    onPaste={(e) => handlePasteEvent(e, block.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Tab') {
+                        e.preventDefault();
+                        const target = e.currentTarget;
+                        const start = target.selectionStart;
+                        const end = target.selectionEnd;
+                        const nextVal = `${block.value.slice(0, start)}  ${block.value.slice(end)}`;
+                        updateBlock(block.id, { value: nextVal });
+                        requestAnimationFrame(() => {
+                          target.selectionStart = target.selectionEnd = start + 2;
+                        });
+                      }
+                    }}
+                    spellCheck={false}
+                    placeholder="Write documentation notes, headings (#), tasks (- [ ]), [[Links]], or press Ctrl+V to paste snapshots..."
+                    style={{
+                      width: '100%',
+                      resize: 'none',
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: theme.textPrimary,
+                      fontFamily: "'Inter', 'JetBrains Mono', sans-serif",
+                      fontSize: 13.5,
+                      lineHeight: 1.65,
+                      outline: 'none',
+                      padding: '2px 0',
+                    }}
+                  />
+                ) : (
+                  <div
+                    key={block.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: 10,
+                      borderRadius: 10,
+                      backgroundColor: theme.surfaceBg,
+                      border: `1px solid ${theme.surfaceBorder}`,
+                    }}
+                  >
+                    {resolveImageDisplaySrc(block.src, baseFolder, fileAssets) ? (
+                      <img
+                        src={resolveImageDisplaySrc(block.src, baseFolder, fileAssets)}
+                        alt={block.alt}
+                        onClick={() =>
+                          setLightboxSrc(resolveImageDisplaySrc(block.src, baseFolder, fileAssets))
+                        }
+                        style={{
+                          width: `${block.widthPct ?? 100}%`,
+                          maxWidth: '100%',
+                          height: 'auto',
+                          borderRadius: 7,
+                          cursor: 'zoom-in',
+                        }}
+                      />
+                    ) : (
+                      <div style={{ fontSize: 12, color: '#fbbf24', padding: 14 }}>
+                        Image asset unavailable ({block.src})
+                      </div>
+                    )}
+
+                    <div
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        fontSize: 11,
+                      }}
+                    >
+                      <input
+                        value={block.alt}
+                        onChange={(e) => updateBlock(block.id, { alt: e.target.value })}
+                        placeholder="Image caption..."
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          border: `1px solid transparent`,
+                          background: 'transparent',
+                          color: theme.textSecondary,
+                          fontSize: 11.5,
+                          padding: '2px 6px',
+                          borderRadius: 5,
+                          outline: 'none',
+                        }}
+                      />
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        {([50, 75, 100] as const).map((pct) => (
+                          <button
+                            key={pct}
+                            type="button"
+                            onClick={() => updateBlock(block.id, { widthPct: pct })}
+                            style={{
+                              padding: '2px 6px',
+                              borderRadius: 5,
+                              border: `1px solid ${(block.widthPct ?? 100) === pct ? '#22d3ee' : theme.surfaceBorder}`,
+                              backgroundColor:
+                                (block.widthPct ?? 100) === pct
+                                  ? 'rgba(34,211,238,0.16)'
+                                  : theme.surfaceElevated,
+                              color:
+                                (block.widthPct ?? 100) === pct ? '#22d3ee' : theme.textMuted,
+                              fontSize: 10,
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {pct}%
+                          </button>
+                        ))}
+                        {resolveImageDisplaySrc(block.src, baseFolder, fileAssets) && (
+                          <button
+                            type="button"
+                            title="Zoom full size"
+                            onClick={() =>
+                              setLightboxSrc(resolveImageDisplaySrc(block.src, baseFolder, fileAssets))
+                            }
+                            style={{
+                              border: `1px solid ${theme.surfaceBorder}`,
+                              borderRadius: 5,
+                              padding: '3px 5px',
+                              background: theme.surfaceElevated,
+                              color: theme.textSecondary,
+                              cursor: 'pointer',
+                              display: 'flex',
+                            }}
+                          >
+                            <Maximize2 size={11} />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          title="Remove image"
+                          onClick={() => removeBlock(block.id)}
+                          style={{
+                            border: '1px solid rgba(251, 113, 133, 0.35)',
+                            borderRadius: 5,
+                            padding: '3px 5px',
+                            background: 'rgba(244, 63, 94, 0.1)',
+                            color: '#fb7185',
+                            cursor: 'pointer',
+                            display: 'flex',
+                          }}
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )
+              )}
+            </div>
           ) : (
             <textarea
+              ref={sourceTextareaRef}
               dir="auto"
               value={content}
               onChange={(e) => setContent(e.target.value)}
+              onPaste={(e) => handlePasteEvent(e)}
               onKeyDown={(e) => {
                 if (e.key === 'Tab') {
                   e.preventDefault();
@@ -572,10 +1154,11 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
                 }
               }}
               spellCheck={false}
-              placeholder="Write file contents, architecture notes, code, or [[WikiLink]] dependencies..."
+              placeholder="Write file contents, Markdown, or paste screenshots with Ctrl+V..."
               style={{
                 flex: 1,
                 width: '100%',
+                minHeight: '100%',
                 resize: 'none',
                 padding: 14,
                 borderRadius: 10,
@@ -605,7 +1188,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           }}
         >
           <span>
-            {lineCount} lines · {content.length} chars
+            {lineCount} lines · {content.length} chars · {imageCount} {imageCount === 1 ? 'image' : 'images'}
           </span>
           {statusMsg && (
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#34d399', fontWeight: 600 }}>
@@ -614,8 +1197,198 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
             </span>
           )}
         </div>
+
+        {/* Obsidian-style Export to PDF Settings Popover */}
+        {pdfModalOpen && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              position: 'absolute',
+              top: 56,
+              right: 16,
+              zIndex: 50,
+              width: 310,
+              padding: 14,
+              borderRadius: 12,
+              backgroundColor: theme.surfaceBg,
+              border: `1px solid ${theme.surfaceBorder}`,
+              boxShadow: '0 20px 44px rgba(0, 0, 0, 0.55)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: 13, fontWeight: 700, color: theme.textPrimary }}>
+                Export Document to PDF
+              </span>
+              <button
+                type="button"
+                onClick={() => setPdfModalOpen(false)}
+                style={{ border: 'none', background: 'transparent', color: theme.textMuted, cursor: 'pointer' }}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <span style={{ color: theme.textSecondary }}>Page Size</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {(['A4', 'Letter'] as const).map((sz) => (
+                  <button
+                    key={sz}
+                    type="button"
+                    onClick={() => setPdfOptions((o) => ({ ...o, pageSize: sz }))}
+                    style={{
+                      padding: '3px 9px',
+                      borderRadius: 6,
+                      border: `1px solid ${pdfOptions.pageSize === sz ? '#22d3ee' : theme.surfaceBorder}`,
+                      backgroundColor:
+                        pdfOptions.pageSize === sz ? 'rgba(34,211,238,0.16)' : theme.surfaceElevated,
+                      color: pdfOptions.pageSize === sz ? '#22d3ee' : theme.textSecondary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {sz}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <span style={{ color: theme.textSecondary }}>Margins</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {(
+                  [
+                    { v: 12, l: 'Compact' },
+                    { v: 18, l: 'Normal' },
+                    { v: 24, l: 'Wide' },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.v}
+                    type="button"
+                    onClick={() => setPdfOptions((o) => ({ ...o, marginMm: m.v }))}
+                    style={{
+                      padding: '3px 7px',
+                      borderRadius: 6,
+                      border: `1px solid ${pdfOptions.marginMm === m.v ? '#22d3ee' : theme.surfaceBorder}`,
+                      backgroundColor:
+                        pdfOptions.marginMm === m.v ? 'rgba(34,211,238,0.16)' : theme.surfaceElevated,
+                      color: pdfOptions.marginMm === m.v ? '#22d3ee' : theme.textSecondary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {m.l}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+              <span style={{ color: theme.textSecondary }}>PDF Theme</span>
+              <div style={{ display: 'flex', gap: 4 }}>
+                {(
+                  [
+                    { id: 'light', label: 'Paper Light' },
+                    { id: 'dark', label: 'Studio Dark' },
+                  ] as const
+                ).map((th) => (
+                  <button
+                    key={th.id}
+                    type="button"
+                    onClick={() => setPdfOptions((o) => ({ ...o, theme: th.id }))}
+                    style={{
+                      padding: '3px 8px',
+                      borderRadius: 6,
+                      border: `1px solid ${pdfOptions.theme === th.id ? '#22d3ee' : theme.surfaceBorder}`,
+                      backgroundColor:
+                        pdfOptions.theme === th.id ? 'rgba(34,211,238,0.16)' : theme.surfaceElevated,
+                      color: pdfOptions.theme === th.id ? '#22d3ee' : theme.textSecondary,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {th.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 7,
+                fontSize: 11.5,
+                color: theme.textSecondary,
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={pdfOptions.includeHeader}
+                onChange={(e) => setPdfOptions((o) => ({ ...o, includeHeader: e.target.checked }))}
+                style={{ accentColor: '#22d3ee' }}
+              />
+              <span>Include document title, path & tags header</span>
+            </label>
+
+            <button
+              type="button"
+              disabled={exportingPdf}
+              onClick={() => void handleExportPdf()}
+              style={{
+                marginTop: 2,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                padding: '7px 12px',
+                borderRadius: 8,
+                border: 'none',
+                backgroundColor: '#fbbf24',
+                color: '#1e1b09',
+                fontSize: 12.5,
+                fontWeight: 700,
+                cursor: exportingPdf ? 'wait' : 'pointer',
+              }}
+            >
+              <FileDown size={14} />
+              <span>{exportingPdf ? 'Rendering PDF...' : 'Download .PDF Now'}</span>
+            </button>
+          </div>
+        )}
+
+        {/* Full-Resolution Image Lightbox */}
+        {lightboxSrc && (
+          <div
+            onClick={() => setLightboxSrc(null)}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 60,
+              backgroundColor: 'rgba(2, 6, 17, 0.9)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 24,
+              cursor: 'zoom-out',
+            }}
+          >
+            <img
+              src={lightboxSrc}
+              alt="Zoomed preview"
+              style={{ maxWidth: '100%', maxHeight: '100%', borderRadius: 10, boxShadow: '0 20px 60px rgba(0,0,0,0.7)' }}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
 };
-

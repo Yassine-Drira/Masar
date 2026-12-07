@@ -349,6 +349,18 @@ export function App() {
     [activeMap.fileDrafts, updateActiveMap]
   );
 
+  const handleSaveAsset = useCallback(
+    (assetId: string, dataUrl: string) => {
+      updateActiveMap({
+        fileAssets: {
+          ...(activeMap.fileAssets ?? {}),
+          [assetId]: dataUrl,
+        },
+      });
+    },
+    [activeMap.fileAssets, updateActiveMap]
+  );
+
   const handleWriteDisk = useCallback(
     async (
       node: MapNode,
@@ -385,7 +397,36 @@ export function App() {
       return;
     }
     try {
-      const entries = buildScaffoldEntries(graph, activeMap.fileDrafts ?? {}, true);
+      // Materialize any virtual mg-asset:// pasted screenshots onto disk inside .mapgraph-assets/
+      const assetRelMap = new Map<string, string>();
+      for (const [assetId, dataUrl] of Object.entries(activeMap.fileAssets ?? {})) {
+        try {
+          const r = await fetch('/api/save-asset', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rootPath: activeMap.rootPath,
+              fileName: assetId,
+              dataBase64: dataUrl,
+            }),
+          });
+          const d = (await r.json()) as { ok?: boolean; relPath?: string };
+          if (r.ok && d.ok && d.relPath) assetRelMap.set(assetId, d.relPath);
+        } catch {
+          // skip failed asset copy
+        }
+      }
+
+      const rewrittenDrafts: Record<string, string> = {};
+      for (const [k, v] of Object.entries(activeMap.fileDrafts ?? {})) {
+        let nextBody = v;
+        for (const [aid, rel] of assetRelMap.entries()) {
+          nextBody = nextBody.split(`mg-asset://${aid}`).join(rel);
+        }
+        rewrittenDrafts[k] = nextBody;
+      }
+
+      const entries = buildScaffoldEntries(graph, rewrittenDrafts, true);
       const resp = await fetch('/api/scaffold-tree', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -412,7 +453,7 @@ export function App() {
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Workspace build failed', true);
     }
-  }, [activeMap.fileDrafts, activeMap.rootPath, graph, showToast]);
+  }, [activeMap.fileAssets, activeMap.fileDrafts, activeMap.rootPath, graph, showToast]);
 
   const handleUndo = useCallback(() => {
     const prevText = undoStack.current.pop();
@@ -1616,7 +1657,8 @@ export function App() {
               <div style={{ height: 1, backgroundColor: theme.surfaceBorder, margin: '3px 0' }} />
 
               {graph.nodes[contextMenu.nodeId].kind !== 'folder' &&
-                graph.nodes[contextMenu.nodeId].kind !== 'root' && (
+                (graph.nodes[contextMenu.nodeId].kind !== 'root' ||
+                  graph.nodes[contextMenu.nodeId].childrenIds.length === 0) && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2306,8 +2348,10 @@ export function App() {
             ? activeMap.fileDrafts?.[graph.nodes[editingFileNodeId].path.join('/')]
             : undefined
         }
+        fileAssets={activeMap.fileAssets}
         onClose={() => setEditingFileNodeId(null)}
         onSaveDraft={handleSaveDraft}
+        onSaveAsset={handleSaveAsset}
         onWriteDisk={handleWriteDisk}
         onAttachDependency={(srcId, tgtId) => {
           handleUpdateNode(srcId, { addCrossLinkTargetId: tgtId });

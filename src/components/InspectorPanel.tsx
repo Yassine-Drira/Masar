@@ -938,7 +938,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
           {/* In-App File Content Editor + Workspace Tree Scaffold */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-            {node.kind !== 'folder' && node.kind !== 'root' && (
+            {node.kind !== 'folder' && (node.kind !== 'root' || node.childrenIds.length === 0) && (
               <button
                 type="button"
                 onClick={() => onOpenFileEditor(nodeId)}

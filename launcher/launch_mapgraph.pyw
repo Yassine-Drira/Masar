@@ -7,16 +7,19 @@
 
 from __future__ import annotations
 
+import base64
 import functools
 import glob
 import http.client
 import http.server
 import json
 import os
+import re
 import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -480,6 +483,42 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
+        if self.path.startswith("/api/read-asset"):
+            try:
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                root_path = qs.get("rootPath", [""])[0]
+                rel = qs.get("rel", [""])[0]
+                if not root_path or not rel:
+                    self._send_json(400, {"error": "Missing rootPath or rel"})
+                    return
+                base = Path(root_path).expanduser().resolve()
+                target = (base / rel).resolve()
+                target.relative_to(base)
+                if not target.is_file():
+                    self._send_json(404, {"error": "Asset not found"})
+                    return
+                ext = target.suffix.lower()
+                mime_map = {
+                    ".png": "image/png",
+                    ".jpg": "image/jpeg",
+                    ".jpeg": "image/jpeg",
+                    ".webp": "image/webp",
+                    ".gif": "image/gif",
+                }
+                ctype = mime_map.get(ext)
+                if not ctype:
+                    self._send_json(400, {"error": "Unsupported asset type"})
+                    return
+                raw = target.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
         if self.path == "/api/health":
             self._send_json(200, {"status": "ok"})
             return
@@ -667,6 +706,91 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "createdDirs": created_dirs, "createdFiles": created_files, "updatedFiles": updated_files, "skippedExisting": skipped_existing})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/save-asset":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                file_name = str(data.get("fileName", "pasted.png"))
+                b64 = str(data.get("dataBase64", ""))
+                if not root_path or not b64:
+                    self._send_json(400, {"error": "Missing rootPath or image data"})
+                    return
+                if b64.startswith("data:") and "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                raw = base64.b64decode(b64)
+                if len(raw) > 12 * 1024 * 1024:
+                    self._send_json(400, {"error": "Image too large (> 12 MB)."})
+                    return
+                base = Path(root_path).expanduser().resolve()
+                if not base.exists():
+                    self._send_json(400, {"error": "Base folder not found."})
+                    return
+                assets_dir = (base / ".mapgraph-assets").resolve()
+                assets_dir.relative_to(base)
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                safe_name = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(file_name).name) or "pasted.png"
+                if Path(safe_name).suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                    safe_name = f"{safe_name}.png"
+                target = (assets_dir / safe_name).resolve()
+                target.relative_to(assets_dir)
+                target.write_bytes(raw)
+                rel_path = f".mapgraph-assets/{safe_name}"
+                asset_url = f"/api/read-asset?rootPath={urllib.parse.quote(str(base))}&rel={urllib.parse.quote(rel_path)}"
+                self._send_json(200, {"ok": True, "relPath": rel_path, "url": asset_url})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/export-pdf":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                html_doc = str(data.get("html", ""))
+                if not html_doc:
+                    self._send_json(400, {"error": "Empty document HTML."})
+                    return
+                cands = [
+                    shutil.which("msedge"),
+                    shutil.which("chrome"),
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                ]
+                browser = next((c for c in cands if c and Path(c).is_file()), None)
+                if not browser:
+                    self._send_json(501, {"error": "Headless browser unavailable; use print dialog."})
+                    return
+                with tempfile.TemporaryDirectory() as td:
+                    hp = Path(td) / "export.html"
+                    pp = Path(td) / "export.pdf"
+                    hp.write_text(html_doc, encoding="utf-8")
+                    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                    subprocess.run(
+                        [
+                            browser,
+                            "--headless=new",
+                            "--disable-gpu",
+                            "--no-pdf-header-footer",
+                            f"--print-to-pdf={pp}",
+                            hp.as_uri(),
+                        ],
+                        timeout=25,
+                        check=True,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        creationflags=flags,
+                    )
+                    pdf_bytes = pp.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
             return
         if self.path == "/api/open-with":
             try:

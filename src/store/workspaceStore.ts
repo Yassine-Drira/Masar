@@ -12,6 +12,7 @@ export interface SavedMindmap {
   rootPath?: string;
   pinned?: boolean;
   fileDrafts?: Record<string, string>;
+  fileAssets?: Record<string, string>;
   updatedAt: number;
   createdAt: number;
 }

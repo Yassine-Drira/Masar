@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -651,6 +651,163 @@ function localRepoPlugin(): Plugin {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Scaffold failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/save-asset', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as {
+              rootPath?: string;
+              fileName?: string;
+              dataBase64?: string;
+            };
+            if (!p.rootPath || !p.dataBase64) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Missing rootPath or image data.' }));
+              return;
+            }
+            const rawB64 = p.dataBase64.includes(',') ? p.dataBase64.split(',', 2)[1] : p.dataBase64;
+            const buf = Buffer.from(rawB64, 'base64');
+            if (buf.length > 12 * 1024 * 1024) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Image exceeds 12 MB limit.' }));
+              return;
+            }
+            const base = path.resolve(p.rootPath);
+            if (!fs.existsSync(base)) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Base folder not found.' }));
+              return;
+            }
+            const assetsDir = path.resolve(base, '.mapgraph-assets');
+            fs.mkdirSync(assetsDir, { recursive: true });
+            let safeName = path.basename(p.fileName || 'pasted.png').replace(/[^a-zA-Z0-9._-]/g, '-');
+            if (!/\.(png|jpe?g|webp|gif)$/i.test(safeName)) safeName += '.png';
+            const target = path.resolve(assetsDir, safeName);
+            const relCheck = path.relative(assetsDir, target);
+            if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) throw new Error('Invalid path');
+            fs.writeFileSync(target, buf);
+            const relPath = `.mapgraph-assets/${safeName}`;
+            const url = `/api/read-asset?rootPath=${encodeURIComponent(base)}&rel=${encodeURIComponent(relPath)}`;
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, relPath, url }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Save asset failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/read-asset', (req, res) => {
+        try {
+          const parsedUrl = new URL(req.url ?? '', 'http://localhost');
+          const rootPath = parsedUrl.searchParams.get('rootPath') ?? '';
+          const rel = parsedUrl.searchParams.get('rel') ?? '';
+          if (!rootPath || !rel) {
+            res.statusCode = 400;
+            res.end('Missing parameters');
+            return;
+          }
+          const base = path.resolve(rootPath);
+          const target = path.resolve(base, rel);
+          const relCheck = path.relative(base, target);
+          if (relCheck.startsWith('..') || path.isAbsolute(relCheck) || !fs.existsSync(target)) {
+            res.statusCode = 404;
+            res.end('Not found');
+            return;
+          }
+          const ext = path.extname(target).toLowerCase();
+          const mimeMap: Record<string, string> = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.webp': 'image/webp',
+            '.gif': 'image/gif',
+          };
+          const ctype = mimeMap[ext];
+          if (!ctype) {
+            res.statusCode = 400;
+            res.end('Unsupported asset');
+            return;
+          }
+          const buf = fs.readFileSync(target);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', ctype);
+          res.setHeader('Content-Length', String(buf.length));
+          res.end(buf);
+        } catch {
+          res.statusCode = 400;
+          res.end('Invalid asset path');
+        }
+      });
+
+      server.middlewares.use('/api/export-pdf', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as { html?: string };
+            if (!p.html) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Empty HTML' }));
+              return;
+            }
+            const browser = findFirstBinary([
+              'msedge',
+              'chrome',
+              'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+              'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+              'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+            ]);
+            if (!browser) {
+              res.statusCode = 501;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'Headless browser unavailable' }));
+              return;
+            }
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mg-pdf-'));
+            try {
+              const hp = path.join(tmpDir, 'export.html');
+              const pp = path.join(tmpDir, 'export.pdf');
+              fs.writeFileSync(hp, p.html, 'utf8');
+              const fileUrl = `file:///${hp.replace(/\\/g, '/')}`;
+              execFileSync(
+                browser,
+                ['--headless=new', '--disable-gpu', '--no-pdf-header-footer', `--print-to-pdf=${pp}`, fileUrl],
+                { timeout: 25000, stdio: 'ignore', windowsHide: true }
+              );
+              const pdfBuf = fs.readFileSync(pp);
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/pdf');
+              res.setHeader('Content-Length', String(pdfBuf.length));
+              res.end(pdfBuf);
+            } finally {
+              fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+          } catch (err) {
+            res.statusCode = 500;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'PDF export failed' }));
           }
         });
       });
