@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import functools
+import http.client
 import http.server
 import json
 import os
@@ -21,7 +22,10 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-HOST = "127.0.0.1"
+# Allow large Cookie headers accumulated on shared loopback hosts (> 64KB default)
+http.client._MAXLINE = 1048576
+
+HOST = "127.0.1.79" if os.name == "nt" else "127.0.0.1"
 PORT = 4179
 URL = f"http://{HOST}:{PORT}"
 HEALTH_URL = f"{URL}/api/health"
