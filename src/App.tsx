@@ -5,10 +5,13 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  CopyPlus,
   Download,
+  ExternalLink,
   Eye,
   Focus,
   FolderGit2,
+  FolderOpen,
   GitFork,
   Hash,
   Layers,
@@ -16,9 +19,11 @@ import {
   Network,
   Orbit,
   PanelLeft,
+  Plus,
   Redo2,
   RotateCcw,
   Search,
+  Trash2,
   Undo2,
 } from 'lucide-react';
 import { BrandLogo } from './components/BrandLogo';
@@ -52,7 +57,7 @@ import {
   WorkspaceLibraryState,
 } from './store/workspaceStore';
 import { THEMES } from './themes/palettes';
-import { InputFormat, NodeKind, ThemeId } from './types/graph';
+import { InputFormat, InstalledApp, NodeKind, ThemeId } from './types/graph';
 
 const MAX_HISTORY = 60;
 
@@ -92,6 +97,42 @@ export function App() {
   const [repoModalOpen, setRepoModalOpen] = useState(false);
   const [focusRequest, setFocusRequest] = useState<{ nodeId: string; nonce: number } | null>(null);
   const [fitNonce, setFitNonce] = useState(0);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([
+    { id: 'explorer', name: 'File Explorer', kind: 'system', bin: 'explorer' },
+    { id: 'terminal', name: 'Terminal', kind: 'terminal', bin: 'terminal' },
+    { id: 'default', name: 'Default App', kind: 'system', bin: 'default' },
+  ]);
+  const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(
+    null
+  );
+  const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+
+  const showToast = useCallback((msg: string, isError = false) => {
+    setToast({ msg, isError });
+    window.setTimeout(() => {
+      setToast((curr) => (curr?.msg === msg ? null : curr));
+    }, 3200);
+  }, []);
+
+  // Discover installed IDEs & apps from local server (gracefully falls back in static mode)
+  useEffect(() => {
+    fetch('/api/installed-apps')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { apps?: InstalledApp[] } | null) => {
+        if (data?.apps && data.apps.length > 0) {
+          setInstalledApps(data.apps);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Close context menu on outside click
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [contextMenu]);
 
   // Persist workspace library locally
   useEffect(() => {
@@ -136,6 +177,51 @@ export function App() {
       });
     },
     []
+  );
+
+  const handlePickBaseFolder = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/pick-folder');
+      if (!resp.ok) throw new Error('Folder picker requires local launcher/dev server');
+      const data = (await resp.json()) as { path?: string };
+      if (data.path) {
+        updateActiveMap({ rootPath: data.path });
+        showToast(`Base folder linked: ${data.path}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not open folder picker', true);
+    }
+  }, [showToast, updateActiveMap]);
+
+  const handleOpenWith = useCallback(
+    async (appId: string, nodeId: string) => {
+      const node = graph.nodes[nodeId];
+      if (!node) return;
+      if (!activeMap.rootPath) {
+        showToast('Link a Base Folder first (in Inspector -> Open With -> Link Folder)', true);
+        return;
+      }
+      try {
+        const resp = await fetch('/api/open-with', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            appId,
+            rootPath: activeMap.rootPath,
+            nodePath: node.path,
+            label: node.label,
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; app?: string; error?: string };
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Could not launch application');
+        }
+        showToast(`Opened "${node.label}" in ${data.app}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Open failed', true);
+      }
+    },
+    [activeMap.rootPath, graph.nodes, showToast]
   );
 
   const handleUndo = useCallback(() => {
@@ -1088,7 +1174,206 @@ export function App() {
               const parent = graph.nodes[parentId];
               handleAddChild(parentId, 'New Item', parent?.kind === 'folder' ? 'folder' : 'topic');
             }}
+            onNodeContextMenu={(nodeId, x, y) => {
+              setContextMenu({ nodeId, x, y });
+            }}
           />
+
+          {/* Right-Click Context Menu for Open With & Quick CRUD */}
+          {contextMenu && graph.nodes[contextMenu.nodeId] && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'fixed',
+                left: Math.min(contextMenu.x, window.innerWidth - 230),
+                top: Math.min(contextMenu.y, window.innerHeight - 360),
+                width: 220,
+                zIndex: 120,
+                borderRadius: 11,
+                backgroundColor: theme.surfaceBg,
+                border: `1px solid ${theme.surfaceBorder}`,
+                boxShadow: '0 18px 42px rgba(0, 0, 0, 0.48)',
+                padding: 5,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              <div
+                style={{
+                  padding: '5px 8px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: theme.textMuted,
+                  borderBottom: `1px solid ${theme.surfaceBorder}`,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {graph.nodes[contextMenu.nodeId].label}
+              </div>
+
+              {activeMap.rootPath ? (
+                <>
+                  <div style={{ padding: '4px 8px 2px', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: theme.textMuted }}>
+                    Open With
+                  </div>
+                  {installedApps.map((app) => (
+                    <button
+                      key={app.id}
+                      type="button"
+                      onClick={() => {
+                        handleOpenWith(app.id, contextMenu.nodeId);
+                        setContextMenu(null);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '5px 8px',
+                        borderRadius: 7,
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: theme.textPrimary,
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <ExternalLink size={12} style={{ color: '#22d3ee' }} />
+                      <span>{app.name}</span>
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    handlePickBaseFolder();
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '6px 8px',
+                    borderRadius: 7,
+                    border: 'none',
+                    backgroundColor: 'rgba(34, 211, 238, 0.1)',
+                    color: '#22d3ee',
+                    fontSize: 11.8,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <FolderOpen size={12} />
+                  <span>Link Base Folder (Open With)</span>
+                </button>
+              )}
+
+              <div style={{ height: 1, backgroundColor: theme.surfaceBorder, margin: '3px 0' }} />
+
+              <button
+                type="button"
+                onClick={() => {
+                  const n = graph.nodes[contextMenu.nodeId];
+                  handleAddChild(contextMenu.nodeId, 'New Item', n.kind === 'folder' ? 'folder' : 'topic');
+                  setContextMenu(null);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  color: theme.textSecondary,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <Plus size={12} />
+                <span>Add Child (Tab)</span>
+              </button>
+
+              {graph.nodes[contextMenu.nodeId].parentId && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDuplicate(contextMenu.nodeId);
+                      setContextMenu(null);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: '5px 8px',
+                      borderRadius: 7,
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: theme.textSecondary,
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <CopyPlus size={12} />
+                    <span>Clone Subtree (Ctrl+D)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDeleteNode(contextMenu.nodeId, false);
+                      setContextMenu(null);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 7,
+                      padding: '5px 8px',
+                      borderRadius: 7,
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: '#fb7185',
+                      fontSize: 12,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <Trash2 size={12} />
+                    <span>Delete (Del)</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {toast && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 62,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                zIndex: 60,
+                padding: '7px 14px',
+                borderRadius: 9,
+                backgroundColor: toast.isError ? 'rgba(159, 18, 57, 0.94)' : theme.surfaceElevated,
+                border: `1px solid ${toast.isError ? '#fb7185' : '#22d3ee'}`,
+                color: '#f8fafc',
+                fontSize: 12,
+                fontWeight: 600,
+                boxShadow: '0 10px 28px rgba(0,0,0,0.35)',
+              }}
+            >
+              {toast.msg}
+            </div>
+          )}
         </main>
 
         {selectedId && graph.nodes[selectedId] && (
@@ -1107,6 +1392,11 @@ export function App() {
             onPromote={handlePromote}
             onDemote={handleDemote}
             onDuplicate={handleDuplicate}
+            installedApps={installedApps}
+            baseFolder={activeMap.rootPath}
+            onSetBaseFolder={(folder) => updateActiveMap({ rootPath: folder.trim() || undefined })}
+            onPickBaseFolder={handlePickBaseFolder}
+            onOpenWith={handleOpenWith}
           />
         )}
       </div>
@@ -1169,13 +1459,14 @@ export function App() {
         theme={theme}
         isOpen={repoModalOpen}
         onClose={() => setRepoModalOpen(false)}
-        onApplyMap={(mapText, repoName) => {
+        onApplyMap={(mapText, repoName, rootPath) => {
           const created = createMindmapRecord({
             title: `${repoName} (Repo)`,
             text: mapText,
             format: 'indented',
             layoutMode: 'mindmap',
             themeId,
+            rootPath,
           });
           undoStack.current = [];
           redoStack.current = [];

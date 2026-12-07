@@ -8,19 +8,22 @@ import {
   Check,
   Copy,
   CopyPlus,
+  ExternalLink,
   Eye,
   Folder,
+  FolderOpen,
   Hash,
   Link2,
   Plus,
   Tag,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-react';
 import { NodeEditPatch } from '../parser/graphSerializer';
 import { PALETTE_ORDER } from '../parser/universalParser';
 import { StudioTheme } from '../themes/palettes';
-import { MapGraph, NodeKind, PaletteColorKey } from '../types/graph';
+import { InstalledApp, MapGraph, NodeKind, PaletteColorKey } from '../types/graph';
 
 interface InspectorPanelProps {
   theme: StudioTheme;
@@ -37,6 +40,11 @@ interface InspectorPanelProps {
   onPromote: (nodeId: string) => void;
   onDemote: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
+  installedApps: InstalledApp[];
+  baseFolder?: string;
+  onSetBaseFolder: (folder: string) => void;
+  onPickBaseFolder: () => void;
+  onOpenWith: (appId: string, nodeId: string) => void;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -54,6 +62,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onPromote,
   onDemote,
   onDuplicate,
+  installedApps,
+  baseFolder,
+  onSetBaseFolder,
+  onPickBaseFolder,
+  onOpenWith,
 }) => {
   const node = graph.nodes[nodeId];
   const [labelDraft, setLabelDraft] = useState('');
@@ -545,6 +558,100 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             placeholder="Add description or note..."
             style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit' }}
           />
+        </div>
+
+        {/* Open With Installed Software / IDE */}
+        <div
+          style={{
+            padding: '10px 11px',
+            borderRadius: 10,
+            backgroundColor: theme.surfaceElevated,
+            border: `1px solid ${theme.surfaceBorder}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                color: theme.textMuted,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <ExternalLink size={11} style={{ color: '#22d3ee' }} />
+              <span>Open With Installed App</span>
+            </span>
+            <button
+              type="button"
+              onClick={onPickBaseFolder}
+              title="Link local base folder for this map"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 3,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceBg,
+                color: theme.textSecondary,
+                borderRadius: 6,
+                padding: '2px 7px',
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <FolderOpen size={11} />
+              <span>{baseFolder ? 'Change Root' : 'Link Folder'}</span>
+            </button>
+          </div>
+
+          {!baseFolder ? (
+            <input
+              value=""
+              onChange={(e) => onSetBaseFolder(e.target.value)}
+              placeholder="Paste Base Folder path (e.g. C:\Projects\MyApp)..."
+              style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
+            />
+          ) : (
+            <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
+              Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+            {installedApps.map((app) => (
+              <button
+                key={app.id}
+                type="button"
+                disabled={!baseFolder}
+                onClick={() => onOpenWith(app.id, nodeId)}
+                title={baseFolder ? `Open "${node.label}" in ${app.name}` : 'Link a Base Folder first'}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  padding: '4px 8px',
+                  borderRadius: 7,
+                  border: `1px solid ${baseFolder ? theme.surfaceBorder : 'transparent'}`,
+                  backgroundColor: theme.surfaceBg,
+                  color: baseFolder ? theme.textPrimary : theme.textMuted,
+                  fontSize: 11,
+                  fontWeight: 600,
+                  cursor: baseFolder ? 'pointer' : 'not-allowed',
+                  opacity: baseFolder ? 1 : 0.45,
+                }}
+              >
+                {app.kind === 'terminal' ? <Terminal size={11} style={{ color: '#34d399' }} /> : <ExternalLink size={10} style={{ color: palette.accent }} />}
+                <span>{app.name}</span>
+              </button>
+            ))}
+          </div>
         </div>
 
         {/* Full Path */}

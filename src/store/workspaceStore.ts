@@ -9,6 +9,7 @@ export interface SavedMindmap {
   format: InputFormat;
   layoutMode: LayoutMode;
   themeId: ThemeId;
+  rootPath?: string;
   pinned?: boolean;
   updatedAt: number;
   createdAt: number;
@@ -28,6 +29,7 @@ export function createMindmapRecord(params: {
   format?: InputFormat;
   layoutMode?: LayoutMode;
   themeId?: ThemeId;
+  rootPath?: string;
   pinned?: boolean;
 }): SavedMindmap {
   const now = Date.now();
@@ -38,6 +40,7 @@ export function createMindmapRecord(params: {
     format: params.format ?? 'auto',
     layoutMode: params.layoutMode ?? 'mindmap',
     themeId: params.themeId ?? 'obsidian-night',
+    rootPath: params.rootPath,
     pinned: params.pinned ?? false,
     createdAt: now,
     updatedAt: now,

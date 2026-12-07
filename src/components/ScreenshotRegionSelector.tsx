@@ -122,3 +122,4 @@ export const ScreenshotRegionSelector: React.FC<ScreenshotRegionSelectorProps> =
     </div>
   );
 };
+

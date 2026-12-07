@@ -223,3 +223,4 @@ export function computeGraphInsights(graph: MapGraph): GraphInsightsReport {
     deepestNodeIds,
   };
 }
+

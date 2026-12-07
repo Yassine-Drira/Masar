@@ -1,4 +1,6 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { defineConfig, Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -106,10 +108,210 @@ function scanLocalRepo(repoPath: string, maxFiles = 2000) {
   };
 }
 
+const SYNTHETIC_LAYERS = new Set([
+  '01_Entrypoints_&_Runtime',
+  '02_UI_&_Presentation',
+  '03_Core_Logic_&_Engines',
+  '04_Data_Types_&_Config',
+  '05_Tests_&_Automation',
+]);
+
+interface DetectedApp {
+  id: string;
+  name: string;
+  kind: 'ide' | 'notes' | 'terminal' | 'system';
+  bin: string;
+}
+
+function findFirstBinary(candidates: string[]): string | null {
+  const localAppData = process.env.LOCALAPPDATA ?? '';
+  const programFiles = process.env.ProgramFiles ?? '';
+  for (const raw of candidates) {
+    const expanded = raw
+      .replace(/%LOCALAPPDATA%/gi, localAppData)
+      .replace(/%ProgramFiles%/gi, programFiles);
+    if (expanded.includes('*')) {
+      const parent = path.dirname(path.dirname(expanded));
+      if (fs.existsSync(parent)) {
+        const sub = fs
+          .readdirSync(parent)
+          .filter((d) => d.toLowerCase().startsWith('pycharm'))
+          .sort()
+          .pop();
+        if (sub) {
+          const bin = path.join(parent, sub, 'bin', 'pycharm64.exe');
+          if (fs.existsSync(bin)) return bin;
+        }
+      }
+      continue;
+    }
+    if (path.isAbsolute(expanded) && fs.existsSync(expanded)) return expanded;
+    const pathDirs = (process.env.PATH ?? '').split(path.delimiter);
+    for (const dir of pathDirs) {
+      for (const ext of process.platform === 'win32' ? ['.exe', '.cmd', ''] : ['']) {
+        const full = path.join(dir, `${expanded}${ext}`);
+        if (fs.existsSync(full)) return full;
+      }
+    }
+  }
+  return null;
+}
+
+function detectInstalledApps(): DetectedApp[] {
+  const apps: DetectedApp[] = [];
+  const agy = findFirstBinary(['%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe', 'agy']);
+  if (agy) apps.push({ id: 'antigravity', name: 'Antigravity', kind: 'ide', bin: agy });
+
+  const vscode = findFirstBinary([
+    '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe',
+    '%ProgramFiles%\\Microsoft VS Code\\Code.exe',
+    'code',
+  ]);
+  if (vscode) apps.push({ id: 'vscode', name: 'VS Code', kind: 'ide', bin: vscode });
+
+  const cursor = findFirstBinary(['%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe', 'cursor']);
+  if (cursor) apps.push({ id: 'cursor', name: 'Cursor', kind: 'ide', bin: cursor });
+
+  const pycharm = findFirstBinary(['%ProgramFiles%\\JetBrains\\PyCharm*\\bin\\pycharm64.exe', 'pycharm64']);
+  if (pycharm) apps.push({ id: 'pycharm', name: 'PyCharm', kind: 'ide', bin: pycharm });
+
+  const obsidian = findFirstBinary([
+    '%LOCALAPPDATA%\\Programs\\Obsidian\\Obsidian.exe',
+    '%LOCALAPPDATA%\\Obsidian\\Obsidian.exe',
+    'obsidian',
+  ]);
+  if (obsidian) apps.push({ id: 'obsidian', name: 'Obsidian', kind: 'notes', bin: obsidian });
+
+  apps.push({ id: 'explorer', name: 'File Explorer', kind: 'system', bin: 'explorer' });
+  apps.push({ id: 'terminal', name: 'Terminal', kind: 'terminal', bin: 'terminal' });
+  apps.push({ id: 'default', name: 'Default App', kind: 'system', bin: 'default' });
+  return apps;
+}
+
+function resolveNodeDiskPath(rootPath: string, nodePath: string[], label: string): string {
+  const base = path.resolve(rootPath);
+  if (!fs.existsSync(base)) throw new Error(`Base folder not found: ${base}`);
+  if (!nodePath || nodePath.length <= 1) return base;
+
+  let relParts = nodePath.slice(1);
+  if (relParts.length > 0 && SYNTHETIC_LAYERS.has(relParts[0])) {
+    relParts = relParts.slice(1);
+  }
+  if (relParts.length === 0) return base;
+
+  const candidate = path.join(base, ...relParts);
+  if (fs.existsSync(candidate)) return candidate;
+
+  const leafCandidate = path.join(base, label);
+  if (fs.existsSync(leafCandidate)) return leafCandidate;
+
+  throw new Error(`Path not found under ${base}: ${relParts.join('/')}`);
+}
+
+function openWithApp(appId: string, target: string): string {
+  const apps = new Map(detectInstalledApps().map((a) => [a.id, a]));
+  const stat = fs.statSync(target);
+  const folder = stat.isDirectory() ? target : path.dirname(target);
+
+  if (appId === 'vscode' || appId === 'cursor' || appId === 'antigravity' || appId === 'pycharm') {
+    const info = apps.get(appId);
+    if (!info) throw new Error(`App '${appId}' not installed.`);
+    spawn(info.bin, [target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    return info.name;
+  }
+  if (appId === 'obsidian') {
+    const uri = `obsidian://open?path=${encodeURIComponent(target)}`;
+    if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '', uri], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else {
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [uri], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return 'Obsidian';
+  }
+  if (appId === 'explorer') {
+    if (process.platform === 'win32') {
+      const args = stat.isFile() ? [`/select,${target}`] : [target];
+      spawn('explorer.exe', args, { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [stat.isFile() && process.platform === 'darwin' ? '-R' : folder, target], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return 'File Explorer';
+  }
+  if (appId === 'terminal') {
+    if (process.platform === 'win32') {
+      spawn('powershell.exe', ['-NoExit', '-Command', `Set-Location -LiteralPath '${folder}'`], {
+        detached: true,
+        stdio: 'ignore',
+      }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', ['-a', 'Terminal', folder], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('x-terminal-emulator', ['--working-directory', folder], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return 'Terminal';
+  }
+  if (appId === 'default') {
+    if (process.platform === 'win32') {
+      spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else {
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [target], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return 'Default App';
+  }
+  throw new Error(`Unsupported app: ${appId}`);
+}
+
 function localRepoPlugin(): Plugin {
   return {
     name: 'mapgraph-local-repo-api',
     configureServer(server) {
+      server.middlewares.use('/api/installed-apps', (_req, res) => {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ apps: detectInstalledApps(), platform: os.platform() }));
+      });
+
+      server.middlewares.use('/api/open-with', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ error: 'Method not allowed' }));
+          return;
+        }
+        let body = '';
+        req.on('data', (chunk) => {
+          body += chunk;
+        });
+        req.on('end', () => {
+          try {
+            const payload = JSON.parse(body || '{}') as {
+              appId?: string;
+              rootPath?: string;
+              nodePath?: string[];
+              label?: string;
+            };
+            if (!payload.rootPath) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'No Base Folder linked to this map yet.' }));
+              return;
+            }
+            const resolvedTarget = resolveNodeDiskPath(
+              payload.rootPath,
+              payload.nodePath ?? [],
+              payload.label ?? ''
+            );
+            const appName = openWithApp(payload.appId ?? 'default', resolvedTarget);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, opened: resolvedTarget, app: appName }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Open failed' }));
+          }
+        });
+      });
+
       server.middlewares.use('/api/scan-repo', (req, res) => {
         if (req.method !== 'POST') {
           res.statusCode = 405;

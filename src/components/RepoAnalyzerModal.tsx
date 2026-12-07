@@ -21,7 +21,7 @@ interface RepoAnalyzerModalProps {
   theme: StudioTheme;
   isOpen: boolean;
   onClose: () => void;
-  onApplyMap: (mapText: string, repoName: string) => void;
+  onApplyMap: (mapText: string, repoName: string, rootPath?: string) => void;
 }
 
 const TEXT_EXTS = new Set([
@@ -75,6 +75,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
       });
       const data = (await resp.json()) as {
         repoName?: string;
+        rootPath?: string;
         files?: RepoFileEntry[];
         error?: string;
       };
@@ -82,7 +83,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
         throw new Error(data.error || 'Could not scan directory');
       }
       const analysis = analyzeRepoFiles(data.repoName || 'Repository', data.files, view);
-      onApplyMap(analysis.mapText, analysis.repoName);
+      onApplyMap(analysis.mapText, analysis.repoName, data.rootPath || clean);
       onClose();
     } catch (err) {
       setError(

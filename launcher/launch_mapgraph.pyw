@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import functools
+import glob
 import http.client
 import http.server
 import json
@@ -18,6 +19,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import webbrowser
 from pathlib import Path
@@ -122,6 +124,184 @@ def scan_local_repo(repo_path: str, max_files: int = 2000) -> dict:
     }
 
 
+SYNTHETIC_LAYERS = {
+    "01_Entrypoints_&_Runtime",
+    "02_UI_&_Presentation",
+    "03_Core_Logic_&_Engines",
+    "04_Data_Types_&_Config",
+    "05_Tests_&_Automation",
+}
+
+
+def detect_installed_apps() -> list[dict]:
+    apps: list[dict] = []
+
+    def first_existing(paths: list[str]) -> str | None:
+        for p in paths:
+            if not p:
+                continue
+            expanded = os.path.expandvars(p)
+            if "*" in expanded:
+                matches = sorted(glob.glob(expanded))
+                if matches:
+                    return matches[-1]
+            elif Path(expanded).is_file():
+                return expanded
+            else:
+                found = shutil.which(expanded)
+                if found:
+                    return found
+        return None
+
+    agy = first_existing([
+        r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe",
+        "agy",
+        "/Applications/Antigravity.app",
+    ])
+    if agy:
+        apps.append({"id": "antigravity", "name": "Antigravity", "kind": "ide", "bin": agy})
+
+    vscode = first_existing([
+        r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+        r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+        "code",
+        "/Applications/Visual Studio Code.app",
+    ])
+    if vscode:
+        apps.append({"id": "vscode", "name": "VS Code", "kind": "ide", "bin": vscode})
+
+    cursor = first_existing([
+        r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe",
+        "cursor",
+        "/Applications/Cursor.app",
+    ])
+    if cursor:
+        apps.append({"id": "cursor", "name": "Cursor", "kind": "ide", "bin": cursor})
+
+    pycharm = first_existing([
+        r"%ProgramFiles%\JetBrains\PyCharm*\bin\pycharm64.exe",
+        "pycharm64",
+        "pycharm",
+    ])
+    if pycharm:
+        apps.append({"id": "pycharm", "name": "PyCharm", "kind": "ide", "bin": pycharm})
+
+    obsidian = first_existing([
+        r"%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe",
+        r"%LOCALAPPDATA%\Obsidian\Obsidian.exe",
+        "obsidian",
+        "/Applications/Obsidian.app",
+    ])
+    if obsidian:
+        apps.append({"id": "obsidian", "name": "Obsidian", "kind": "notes", "bin": obsidian})
+
+    apps.append({"id": "explorer", "name": "File Explorer", "kind": "system", "bin": "explorer"})
+    apps.append({"id": "terminal", "name": "Terminal", "kind": "terminal", "bin": "terminal"})
+    apps.append({"id": "default", "name": "Default App", "kind": "system", "bin": "default"})
+    return apps
+
+
+def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> Path:
+    base = Path(root_path).expanduser().resolve()
+    if not base.exists():
+        raise ValueError(f"Base folder not found: {base}")
+
+    if not node_path or len(node_path) <= 1:
+        return base
+
+    # Strip depth-0 root label and any synthetic architecture layer
+    rel_parts = list(node_path[1:])
+    if rel_parts and rel_parts[0] in SYNTHETIC_LAYERS:
+        rel_parts = rel_parts[1:]
+
+    if not rel_parts:
+        return base
+
+    candidate = base.joinpath(*rel_parts)
+    if candidate.exists():
+        return candidate
+
+    # Fallback: try just the leaf segment(s) in case label was parent/file disambiguated
+    leaf_candidate = base.joinpath(label)
+    if leaf_candidate.exists():
+        return leaf_candidate
+
+    # Search shallowly inside base for matching basename
+    target_name = Path(label).name
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+        if target_name in filenames:
+            return Path(dirpath) / target_name
+        if target_name in dirnames:
+            return Path(dirpath) / target_name
+
+    raise ValueError(f"Path not found under {base}: {'/'.join(rel_parts)}")
+
+
+def open_with_installed_app(app_id: str, target: Path) -> str:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    apps = {a["id"]: a for a in detect_installed_apps()}
+    folder = target if target.is_dir() else target.parent
+
+    if app_id in ("vscode", "cursor", "antigravity", "pycharm"):
+        info = apps.get(app_id)
+        if not info:
+            raise ValueError(f"Application '{app_id}' is not installed or not found.")
+        exe = info["bin"]
+        if sys.platform == "darwin" and exe.endswith(".app"):
+            subprocess.Popen(["open", "-a", exe, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen([exe, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+        return info["name"]
+
+    if app_id == "obsidian":
+        uri = f"obsidian://open?path={urllib.parse.quote(str(target))}"
+        if os.name == "nt":
+            os.startfile(uri)  # type: ignore[attr-defined]
+        else:
+            webbrowser.open(uri)
+        return "Obsidian"
+
+    if app_id == "explorer":
+        if os.name == "nt":
+            if target.is_file():
+                subprocess.Popen(["explorer.exe", f"/select,{target}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen(["explorer.exe", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return "File Explorer"
+
+    if app_id == "terminal":
+        if os.name == "nt":
+            wt = shutil.which("wt")
+            if wt:
+                subprocess.Popen([wt, "-d", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                subprocess.Popen(
+                    ["powershell.exe", "-NoExit", "-Command", f"Set-Location -LiteralPath '{str(folder)}'"],
+                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+                )
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", "-a", "Terminal", str(folder)])
+        else:
+            subprocess.Popen(["x-terminal-emulator", "--working-directory", str(folder)])
+        return "Terminal"
+
+    if app_id == "default":
+        if os.name == "nt":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+        else:
+            subprocess.Popen(["xdg-open", str(target)])
+        return "Default App"
+
+    raise ValueError(f"Unsupported app id: {app_id}")
+
+
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
     extensions_map = {
         **http.server.SimpleHTTPRequestHandler.extensions_map,
@@ -150,6 +330,9 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/api/health":
             self._send_json(200, {"status": "ok"})
+            return
+        if self.path == "/api/installed-apps":
+            self._send_json(200, {"apps": detect_installed_apps()})
             return
         if self.path == "/api/pick-folder":
             try:
@@ -183,6 +366,24 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 result = scan_local_repo(target, max_files=max_files)
                 self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/open-with":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length).decode("utf-8")
+                data = json.loads(body or "{}")
+                app_id = data.get("appId", "default")
+                root_path = data.get("rootPath", "")
+                node_path = data.get("nodePath", [])
+                label = data.get("label", "")
+                if not root_path:
+                    self._send_json(400, {"error": "No Base Folder linked to this map yet."})
+                    return
+                resolved_target = resolve_node_disk_path(root_path, node_path, label)
+                launched = open_with_installed_app(app_id, resolved_target)
+                self._send_json(200, {"ok": True, "opened": str(resolved_target), "app": launched})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

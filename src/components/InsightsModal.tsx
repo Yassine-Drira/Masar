@@ -371,3 +371,4 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
     </div>
   );
 };
+

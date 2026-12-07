@@ -42,6 +42,7 @@ interface GraphCanvasProps {
   onToggleCollapse: (nodeId: string) => void;
   onRevealNode: (nodeId: string) => void;
   onQuickAddChild: (parentId: string) => void;
+  onNodeContextMenu?: (nodeId: string, clientX: number, clientY: number) => void;
 }
 
 interface TransformState {
@@ -101,6 +102,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   onToggleCollapse,
   onRevealNode,
   onQuickAddChild,
+  onNodeContextMenu,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -609,6 +611,26 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       onMouseMove={handleMouseMove}
       onMouseUp={finishPan}
       onMouseLeave={finishPan}
+      onContextMenu={(e) => {
+        if (!onNodeContextMenu) return;
+        if (isLargeGraph && liveTransform.current.scale < 0.35) {
+          const rect = containerRef.current?.getBoundingClientRect();
+          if (rect) {
+            const { x, y, scale } = liveTransform.current;
+            const wx = (e.clientX - rect.left - x) / scale;
+            const wy = (e.clientY - rect.top - y) / scale;
+            const hit = allPositioned.find(
+              ([, pos]) =>
+                wx >= pos.x && wx <= pos.x + pos.width && wy >= pos.y && wy <= pos.y + pos.height
+            );
+            if (hit) {
+              e.preventDefault();
+              onSelectNode(hit[0]);
+              onNodeContextMenu(hit[0], e.clientX, e.clientY);
+            }
+          }
+        }
+      }}
       style={{
         position: 'relative',
         width: '100%',
@@ -680,6 +702,13 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
               onDoubleClick={(e) => {
                 e.stopPropagation();
                 if (hasChildren) onToggleCollapse(id);
+              }}
+              onContextMenu={(e) => {
+                if (!onNodeContextMenu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onSelectNode(id);
+                onNodeContextMenu(id, e.clientX, e.clientY);
               }}
               style={{
                 position: 'absolute',

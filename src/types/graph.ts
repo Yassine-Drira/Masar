@@ -100,6 +100,13 @@ export interface LayoutEdge {
   labelY?: number;
 }
 
+export interface InstalledApp {
+  id: string;
+  name: string;
+  kind: 'ide' | 'notes' | 'terminal' | 'system';
+  bin: string;
+}
+
 export interface GraphLayout {
   mode: LayoutMode;
   nodes: Record<string, PositionedNode>;
