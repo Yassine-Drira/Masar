@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   Check,
@@ -55,6 +55,75 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+interface AutoGrowTextareaProps
+  extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'style'> {
+  minHeight?: number;
+  registerRef?: (el: HTMLTextAreaElement | null) => void;
+  style?: React.CSSProperties;
+}
+
+const AutoGrowTextarea: React.FC<AutoGrowTextareaProps> = ({
+  value,
+  minHeight = 40,
+  registerRef,
+  onFocus,
+  onBlur,
+  style,
+  ...rest
+}) => {
+  const innerRef = useRef<HTMLTextAreaElement | null>(null);
+  const [focused, setFocused] = useState(false);
+
+  const syncHeight = useCallback(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    el.style.height = '0px';
+    el.style.height = `${Math.max(minHeight, el.scrollHeight)}px`;
+  }, [minHeight]);
+
+  useLayoutEffect(() => {
+    syncHeight();
+  }, [value, syncHeight]);
+
+  useEffect(() => {
+    window.addEventListener('resize', syncHeight);
+    return () => window.removeEventListener('resize', syncHeight);
+  }, [syncHeight]);
+
+  return (
+    <textarea
+      {...rest}
+      value={value}
+      ref={(el) => {
+        innerRef.current = el;
+        registerRef?.(el);
+      }}
+      onFocus={(e) => {
+        setFocused(true);
+        onFocus?.(e);
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        onBlur?.(e);
+      }}
+      style={{
+        display: 'block',
+        width: '100%',
+        minHeight,
+        flexShrink: 0,
+        resize: 'none',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+        borderRadius: 8,
+        border: `1px solid ${focused ? 'rgba(34, 211, 238, 0.35)' : 'transparent'}`,
+        backgroundColor: focused ? 'rgba(34, 211, 238, 0.04)' : 'transparent',
+        transition: 'border-color 120ms ease, background-color 120ms ease',
+        ...style,
+      }}
+    />
+  );
+};
+
 async function fetchUrlAsDataUrl(url: string): Promise<string> {
   const resp = await fetch(url);
   if (!resp.ok) return '';
@@ -103,6 +172,8 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const sourceTextareaRef = useRef<HTMLTextAreaElement>(null);
   const activeBlockRef = useRef<{ blockId: string; el: HTMLTextAreaElement } | null>(null);
+  const blockTextareasRef = useRef<Map<string, HTMLTextAreaElement>>(new Map());
+  const pendingFocusImageSrcRef = useRef<string | null>(null);
 
   const pathKey = node ? node.path.join('/') : '';
 
@@ -243,7 +314,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
         const blockIdx = blocks.findIndex((b) => b.id === activeBlockId);
         if (blockIdx >= 0 && blocks[blockIdx].type === 'text') {
           const tb = blocks[blockIdx];
-          const el = targetTextarea;
+          const el = targetTextarea ?? blockTextareasRef.current.get(activeBlockId) ?? null;
           const pos = el ? el.selectionStart ?? tb.value.length : tb.value.length;
           const before = tb.value.slice(0, pos).trimEnd();
           const after = tb.value.slice(pos).trimStart();
@@ -265,10 +336,41 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
         return;
       }
 
-      setContent((prev) => `${prev.trimEnd()}\n\n${mdLine}\n`);
+      setContent((prev) => {
+        const cleanPrev = prev.trimEnd();
+        return cleanPrev ? `${cleanPrev}\n\n${mdLine}\n` : `${mdLine}\n`;
+      });
     },
     [blocks, content, viewMode]
   );
+
+  // Move focus cleanly to the editable text block right below a newly pasted image
+  useEffect(() => {
+    if (viewMode !== 'live') return;
+    const targetSrc = pendingFocusImageSrcRef.current;
+    if (!targetSrc) return;
+    let imgIdx = -1;
+    for (let i = blocks.length - 1; i >= 0; i -= 1) {
+      const b = blocks[i];
+      if (b.type === 'image' && b.src === targetSrc) {
+        imgIdx = i;
+        break;
+      }
+    }
+    if (imgIdx < 0) return;
+    const nextTextBlock = blocks[imgIdx + 1];
+    if (!nextTextBlock || nextTextBlock.type !== 'text') return;
+    pendingFocusImageSrcRef.current = null;
+    requestAnimationFrame(() => {
+      const el = blockTextareasRef.current.get(nextTextBlock.id);
+      if (el) {
+        el.focus();
+        el.setSelectionRange(0, 0);
+        el.scrollIntoView({ block: 'nearest' });
+        activeBlockRef.current = { blockId: nextTextBlock.id, el };
+      }
+    });
+  }, [blocks, viewMode]);
 
   const attachImageBlob = useCallback(
     async (file: File | Blob, labelHint?: string, targetTextarea?: HTMLTextAreaElement | null, activeBlockId?: string) => {
@@ -295,6 +397,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           });
           const res = (await resp.json()) as { ok?: boolean; relPath?: string; error?: string };
           if (resp.ok && res.ok && res.relPath) {
+            if (viewMode === 'live') pendingFocusImageSrcRef.current = res.relPath;
             insertImageMarkdownAtCursor(`![${cleanAlt}](${res.relPath})`, targetTextarea, activeBlockId);
             setStatusMsg(`Attached image -> ${res.relPath}`);
             return;
@@ -305,15 +408,17 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
       }
 
       const assetId = `img_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      const assetSrc = `mg-asset://${assetId}`;
       onSaveAsset(assetId, dataUrl);
-      insertImageMarkdownAtCursor(`![${cleanAlt}](mg-asset://${assetId})`, targetTextarea, activeBlockId);
+      if (viewMode === 'live') pendingFocusImageSrcRef.current = assetSrc;
+      insertImageMarkdownAtCursor(`![${cleanAlt}](${assetSrc})`, targetTextarea, activeBlockId);
       setStatusMsg('Attached screenshot to document');
     },
-    [baseFolder, insertImageMarkdownAtCursor, isBinary, onSaveAsset]
+    [baseFolder, insertImageMarkdownAtCursor, isBinary, onSaveAsset, viewMode]
   );
 
   const handlePasteEvent = useCallback(
-    (e: React.ClipboardEvent<HTMLTextAreaElement>, blockId?: string) => {
+    (e: React.ClipboardEvent<HTMLElement>, blockId?: string) => {
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of Array.from(items)) {
@@ -321,7 +426,13 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           const file = item.getAsFile();
           if (file) {
             e.preventDefault();
-            void attachImageBlob(file, file.name, e.currentTarget, blockId);
+            e.stopPropagation();
+            const targetTa =
+              e.currentTarget instanceof HTMLTextAreaElement
+                ? e.currentTarget
+                : activeBlockRef.current?.el ?? null;
+            const resolvedBlockId = blockId ?? activeBlockRef.current?.blockId;
+            void attachImageBlob(file, file.name, targetTa, resolvedBlockId);
             return;
           }
         }
@@ -510,6 +621,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        onPaste={(e) => handlePasteEvent(e)}
         style={{
           width: 'min(980px, 95vw)',
           height: 'min(760px, 90vh)',
@@ -956,23 +1068,30 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
               style={{
                 width: '100%',
                 maxWidth: 780,
+                flexShrink: 0,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 10,
-                padding: '18px 22px',
+                padding: '18px 22px 28px',
                 borderRadius: 12,
                 backgroundColor: theme.surfaceElevated,
                 border: `1px solid ${theme.surfaceBorder}`,
-                minHeight: '100%',
               }}
             >
-              {blocks.map((block) =>
+              {blocks.map((block, blockIdx) =>
                 block.type === 'text' ? (
-                  <textarea
+                  <AutoGrowTextarea
                     key={block.id}
                     dir="auto"
                     value={block.value}
-                    rows={Math.max(2, block.value.split('\n').length + 1)}
+                    minHeight={blockIdx === blocks.length - 1 ? 56 : 36}
+                    registerRef={(el) => {
+                      if (el) {
+                        blockTextareasRef.current.set(block.id, el);
+                      } else {
+                        blockTextareasRef.current.delete(block.id);
+                      }
+                    }}
                     onFocus={(e) => {
                       activeBlockRef.current = { blockId: block.id, el: e.currentTarget };
                     }}
@@ -992,29 +1111,32 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
                       }
                     }}
                     spellCheck={false}
-                    placeholder="Write documentation notes, headings (#), tasks (- [ ]), [[Links]], or press Ctrl+V to paste snapshots..."
+                    placeholder={
+                      blockIdx === 0 && blocks.length === 1
+                        ? 'Write documentation notes, headings (#), tasks (- [ ]), [[Links]], or press Ctrl+V to paste snapshots...'
+                        : 'Continue typing here, or press Ctrl+V to paste another screenshot...'
+                    }
                     style={{
-                      width: '100%',
-                      resize: 'none',
-                      border: 'none',
-                      backgroundColor: 'transparent',
                       color: theme.textPrimary,
                       fontFamily: "'Inter', 'JetBrains Mono', sans-serif",
                       fontSize: 13.5,
                       lineHeight: 1.65,
                       outline: 'none',
-                      padding: '2px 0',
+                      padding: '6px 8px',
                     }}
                   />
                 ) : (
                   <div
                     key={block.id}
                     style={{
+                      flexShrink: 0,
+                      width: '100%',
+                      boxSizing: 'border-box',
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
-                      gap: 6,
-                      padding: 10,
+                      gap: 8,
+                      padding: 12,
                       borderRadius: 10,
                       backgroundColor: theme.surfaceBg,
                       border: `1px solid ${theme.surfaceBorder}`,
@@ -1028,9 +1150,12 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
                           setLightboxSrc(resolveImageDisplaySrc(block.src, baseFolder, fileAssets))
                         }
                         style={{
-                          width: `${block.widthPct ?? 100}%`,
-                          maxWidth: '100%',
+                          display: 'block',
+                          width: 'auto',
+                          maxWidth: `${block.widthPct ?? 100}%`,
+                          maxHeight: 420,
                           height: 'auto',
+                          objectFit: 'contain',
                           borderRadius: 7,
                           cursor: 'zoom-in',
                         }}

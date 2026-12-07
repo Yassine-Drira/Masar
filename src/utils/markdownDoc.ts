@@ -70,9 +70,15 @@ export function parseDocumentBlocks(markdown: string): DocBlock[] {
   let textBuffer: string[] = [];
   let counter = 0;
 
-  const flushText = () => {
+  const flushText = (trimOuterBlank = false) => {
     if (textBuffer.length > 0) {
-      blocks.push({ type: 'text', id: `tb_${counter++}`, value: textBuffer.join('\n') });
+      let val = textBuffer.join('\n');
+      if (trimOuterBlank) {
+        val = val.replace(/^\n+|\n+$/g, '');
+      }
+      if (val.length > 0 || !trimOuterBlank) {
+        blocks.push({ type: 'text', id: `tb_${counter++}`, value: val });
+      }
       textBuffer = [];
     }
   };
@@ -80,7 +86,11 @@ export function parseDocumentBlocks(markdown: string): DocBlock[] {
   for (const line of lines) {
     const m = line.trim().match(IMAGE_LINE_RE);
     if (m) {
-      flushText();
+      flushText(blocks.length > 0);
+      // Ensure an editable text block always precedes adjacent images so user can type between them
+      if (blocks.length === 0 || blocks[blocks.length - 1].type === 'image') {
+        blocks.push({ type: 'text', id: `tb_${counter++}`, value: '' });
+      }
       const rawAlt = m[1];
       const src = m[2].trim();
       const [altPart, widthStr] = rawAlt.split('|');
@@ -96,22 +106,26 @@ export function parseDocumentBlocks(markdown: string): DocBlock[] {
       textBuffer.push(line);
     }
   }
-  flushText();
+  flushText(blocks.length > 0);
 
-  if (blocks.length === 0) {
-    blocks.push({ type: 'text', id: 'tb_0', value: '' });
+  // Guarantee an editable text block ALWAYS exists after the last image so typing can continue freely
+  if (blocks.length === 0 || blocks[blocks.length - 1].type === 'image') {
+    blocks.push({ type: 'text', id: `tb_${counter++}`, value: '' });
   }
   return blocks;
 }
 
 export function serializeDocumentBlocks(blocks: DocBlock[]): string {
-  return blocks
-    .map((b) => {
-      if (b.type === 'text') return b.value;
+  const parts: string[] = [];
+  for (const b of blocks) {
+    if (b.type === 'text') {
+      if (b.value.length > 0) parts.push(b.value);
+    } else {
       const altToken = b.widthPct && b.widthPct < 100 ? `${b.alt}|${Math.round(b.widthPct)}` : b.alt;
-      return `![${altToken}](${b.src})`;
-    })
-    .join('\n');
+      parts.push(`![${altToken}](${b.src})`);
+    }
+  }
+  return parts.join('\n');
 }
 
 function renderInlineMarkdown(escapedLine: string, resolveSrc: (raw: string) => string): string {

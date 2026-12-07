@@ -589,4 +589,19 @@ describe('Universal Deterministic Parser & Layout', () => {
     expect(printable).toContain('Prompt Guide');
     expect(printable).toContain('data:image/png;base64,AAAA');
   });
+
+  it('guarantees editable text blocks before, between, and after consecutive pasted images', () => {
+    const md = ['![shot1](mg-asset://one.png)', '![shot2](mg-asset://two.png)'].join('\n');
+    const blocks = parseDocumentBlocks(md);
+    expect(blocks.map((b) => b.type)).toEqual(['text', 'image', 'text', 'image', 'text']);
+
+    // Typing into the trailing text block after image 2 preserves clean markdown
+    const updated = blocks.map((b, i) =>
+      i === blocks.length - 1 && b.type === 'text' ? { ...b, value: 'Follow-up notes below' } : b
+    );
+    const serialized = serializeDocumentBlocks(updated);
+    expect(serialized).toBe(
+      ['![shot1](mg-asset://one.png)', '![shot2](mg-asset://two.png)', 'Follow-up notes below'].join('\n')
+    );
+  });
 });
