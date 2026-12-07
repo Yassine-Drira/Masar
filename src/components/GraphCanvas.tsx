@@ -155,6 +155,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     if (!graph.nodes[anchor]) return null;
 
     const set = new Set<string>();
+    const subtreeIds = new Set<string>();
     let curr: string | null = anchor;
     while (curr && graph.nodes[curr]) {
       set.add(curr);
@@ -162,6 +163,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     }
     const addSubtree = (id: string) => {
       set.add(id);
+      subtreeIds.add(id);
       if (!collapsedIds.has(id)) {
         for (const cid of graph.nodes[id]?.childrenIds ?? []) {
           addSubtree(cid);
@@ -170,9 +172,10 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     };
     addSubtree(anchor);
 
+    // Light up all cross-link endpoints connected to the anchor or its visible subtree
     for (const link of graph.crossLinks) {
-      if (link.sourceId === anchor) set.add(link.targetId);
-      if (link.targetId === anchor) set.add(link.sourceId);
+      if (subtreeIds.has(link.sourceId)) set.add(link.targetId);
+      if (subtreeIds.has(link.targetId)) set.add(link.sourceId);
     }
     return set;
   }, [collapsedIds, customHighlightIds, graph.crossLinks, graph.nodes, hoveredId, isPanningUI, selectedId, spotlightActive]);
@@ -337,7 +340,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         }
       } else {
         for (const edge of layout.crossEdges) {
-          const active = highlightedSet.has(edge.sourceId) || highlightedSet.has(edge.targetId);
+          // Only light up cross-links whose BOTH endpoints are part of the active focus/spotlight
+          const active = highlightedSet.has(edge.sourceId) && highlightedSet.has(edge.targetId);
           if (activeLinkMode === 'smart' && manyLinks && !active) continue;
           ctx.globalAlpha = active ? 0.95 : 0.12;
           ctx.strokeStyle = theme.branches[edge.colorKey].accent;
@@ -990,7 +994,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
 
             const isEdgeHighlighted =
               highlightedSet !== null &&
-              (highlightedSet.has(edge.sourceId) || highlightedSet.has(edge.targetId));
+              highlightedSet.has(edge.sourceId) &&
+              highlightedSet.has(edge.targetId);
 
             // In multi-dependency graphs (> 8 links), only show floating pills for active/focused links
             if (layout.crossEdges.length > 8 && !isEdgeHighlighted) return null;

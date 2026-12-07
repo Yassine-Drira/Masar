@@ -548,6 +548,25 @@ function computeRadialLayout(
   return finalizeLayout('radial', graph, nodes, edges);
 }
 
+function getRectBorderAnchor(
+  rect: PositionedNode,
+  targetX: number,
+  targetY: number
+): { x: number; y: number } {
+  const cx = rect.x + rect.width / 2;
+  const cy = rect.y + rect.height / 2;
+  const dx = targetX - cx;
+  const dy = targetY - cy;
+  if (dx === 0 && dy === 0) return { x: rect.x + rect.width, y: cy };
+  const hw = rect.width / 2;
+  const hh = rect.height / 2;
+  const t = Math.min(
+    dx !== 0 ? hw / Math.abs(dx) : Infinity,
+    dy !== 0 ? hh / Math.abs(dy) : Infinity
+  );
+  return { x: cx + dx * t, y: cy + dy * t };
+}
+
 function finalizeLayout(
   mode: LayoutMode,
   graph: MapGraph,
@@ -591,23 +610,27 @@ function finalizeLayout(
       labelX = (sx + tx) / 2;
       labelY = 0.125 * sy + 0.75 * outerY + 0.125 * ty;
     } else {
-      const sx = src.x + src.width / 2;
-      const sy = src.y + src.height / 2;
-      const tx = tgt.x + tgt.width / 2;
-      const ty = tgt.y + tgt.height / 2;
-      const dx = tx - sx;
-      const dy = ty - sy;
+      // Attach to card outer perimeter instead of center so dashed links never slice across card text
+      const srcCx = src.x + src.width / 2;
+      const srcCy = src.y + src.height / 2;
+      const tgtCx = tgt.x + tgt.width / 2;
+      const tgtCy = tgt.y + tgt.height / 2;
+      const dx = tgtCx - srcCx;
+      const dy = tgtCy - srcCy;
       const dist = Math.hypot(dx, dy) || 1;
       const normX = -dy / dist;
       const normY = dx / dist;
       const stagger = ((idx % 5) - 2) * 16;
       const bow = Math.min(120, dist * 0.22) + stagger;
 
-      const cx = (sx + tx) / 2 + normX * bow;
-      const cy = (sy + ty) / 2 + normY * bow;
-      pathD = `M ${sx} ${sy} Q ${cx} ${cy}, ${tx} ${ty}`;
-      labelX = 0.25 * sx + 0.5 * cx + 0.25 * tx;
-      labelY = 0.25 * sy + 0.5 * cy + 0.25 * ty;
+      const midCtrlX = (srcCx + tgtCx) / 2 + normX * bow;
+      const midCtrlY = (srcCy + tgtCy) / 2 + normY * bow;
+      const start = getRectBorderAnchor(src, midCtrlX, midCtrlY);
+      const end = getRectBorderAnchor(tgt, midCtrlX, midCtrlY);
+
+      pathD = `M ${start.x} ${start.y} Q ${midCtrlX} ${midCtrlY}, ${end.x} ${end.y}`;
+      labelX = 0.25 * start.x + 0.5 * midCtrlX + 0.25 * end.x;
+      labelY = 0.25 * start.y + 0.5 * midCtrlY + 0.25 * end.y;
     }
 
     crossEdges.push({

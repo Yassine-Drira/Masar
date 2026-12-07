@@ -404,4 +404,38 @@ describe('Universal Deterministic Parser & Layout', () => {
     const rawDup = parseTextToGraph('Root/\n  test parent\n  test parent', 'indented');
     expect(rawDup.diagnostics.some((d) => d.severity === 'warning' && d.message.includes('Duplicate sibling'))).toBe(true);
   });
+
+  it('anchors cross-column cross-links to card borders rather than card centers', () => {
+    const mapText = [
+      'Root/',
+      '  Entry/',
+      '    cli.ts :: calls -> palettes.ts',
+      '  UI/',
+      '    Theme/',
+      '      palettes.ts',
+    ].join('\n');
+    const g = parseTextToGraph(mapText, 'indented');
+    const layout = computeGraphLayout(g, { mode: 'mindmap', compact: true });
+    const ce = layout.crossEdges[0];
+    expect(ce).toBeDefined();
+    const src = layout.nodes[ce.sourceId];
+    const tgt = layout.nodes[ce.targetId];
+    const match = ce.pathD.match(/^M ([\d.-]+) ([\d.-]+) Q [\d.-]+ [\d.-]+, ([\d.-]+) ([\d.-]+)$/);
+    expect(match).not.toBeNull();
+    const [, sx, sy, ex, ey] = match!.map(Number);
+
+    // Start & end points must lie on src & tgt perimeter edges, not interior center
+    const onSrcBorder =
+      Math.abs(sx - src.x) < 0.01 ||
+      Math.abs(sx - (src.x + src.width)) < 0.01 ||
+      Math.abs(sy - src.y) < 0.01 ||
+      Math.abs(sy - (src.y + src.height)) < 0.01;
+    const onTgtBorder =
+      Math.abs(ex - tgt.x) < 0.01 ||
+      Math.abs(ex - (tgt.x + tgt.width)) < 0.01 ||
+      Math.abs(ey - tgt.y) < 0.01 ||
+      Math.abs(ey - (tgt.y + tgt.height)) < 0.01;
+    expect(onSrcBorder).toBe(true);
+    expect(onTgtBorder).toBe(true);
+  });
 });
