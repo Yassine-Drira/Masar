@@ -467,6 +467,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_error(self, format: str, *args: object) -> None:
         return
 
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def _send_json(self, status: int, payload: dict) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(status)
