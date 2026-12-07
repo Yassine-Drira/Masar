@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -10,11 +11,14 @@ import {
   CopyPlus,
   ExternalLink,
   Eye,
+  FilePlus2,
   Folder,
   FolderOpen,
+  FolderPlus,
   Hash,
   Link2,
   Plus,
+  Search,
   Tag,
   Terminal,
   Trash2,
@@ -45,6 +49,7 @@ interface InspectorPanelProps {
   onSetBaseFolder: (folder: string) => void;
   onPickBaseFolder: () => void;
   onOpenWith: (appId: string, nodeId: string) => void;
+  onCreateOnDisk: (nodeId: string) => Promise<boolean>;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -67,31 +72,123 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onSetBaseFolder,
   onPickBaseFolder,
   onOpenWith,
+  onCreateOnDisk,
 }) => {
   const node = graph.nodes[nodeId];
   const [labelDraft, setLabelDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [newTag, setNewTag] = useState('');
+  const [newBadge, setNewBadge] = useState('');
   const [newChildLabel, setNewChildLabel] = useState('');
-  const [linkTargetId, setLinkTargetId] = useState('');
+  const [newChildKind, setNewChildKind] = useState<'auto' | 'folder' | 'topic'>('auto');
+
+  // Searchable fast cross-link picker (avoids rendering 2000+ <option> elements)
+  const [linkQuery, setLinkQuery] = useState('');
+  const [linkDropdownOpen, setLinkDropdownOpen] = useState(false);
+
+  // 2-step delete / unwrap confirmation state
+  const [confirmAction, setConfirmAction] = useState<'delete' | 'unwrap' | null>(null);
+
+  // Live disk sync check when baseFolder is linked
+  const [diskStatus, setDiskStatus] = useState<{
+    checked: boolean;
+    exists: boolean;
+    resolvedPath: string;
+  }>({ checked: false, exists: false, resolvedPath: '' });
+  const [creatingDisk, setCreatingDisk] = useState(false);
 
   useEffect(() => {
     if (node) {
       setLabelDraft(node.label);
       setNoteDraft(node.note ?? '');
       setNewTag('');
+      setNewBadge('');
       setNewChildLabel('');
-      setLinkTargetId('');
+      setLinkQuery('');
+      setLinkDropdownOpen(false);
+      setConfirmAction(null);
     }
   }, [nodeId, node?.label, node?.note]);
+
+  useEffect(() => {
+    if (!node || !baseFolder) {
+      setDiskStatus({ checked: false, exists: false, resolvedPath: '' });
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/check-path', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rootPath: baseFolder,
+        nodePath: node.path,
+        label: node.label,
+      }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { exists?: boolean; resolvedPath?: string } | null) => {
+        if (!cancelled && data) {
+          setDiskStatus({
+            checked: true,
+            exists: Boolean(data.exists),
+            resolvedPath: data.resolvedPath ?? '',
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDiskStatus({ checked: false, exists: false, resolvedPath: '' });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [baseFolder, node?.id, node?.label, node?.path]);
+
+  // Filtered cross-link candidates (capped at 25 for instant O(1) DOM cost)
+  const linkCandidates = useMemo(() => {
+    if (!linkDropdownOpen || !node) return [];
+    const q = linkQuery.trim().toLowerCase();
+    const results: Array<{ id: string; label: string; mnemonic: string; path: string }> = [];
+    for (const id of graph.orderedNodeIds) {
+      if (id === nodeId) continue;
+      const candidate = graph.nodes[id];
+      if (!candidate) continue;
+      if (
+        !q ||
+        candidate.label.toLowerCase().includes(q) ||
+        candidate.mnemonicIndex.includes(q)
+      ) {
+        results.push({
+          id,
+          label: candidate.label,
+          mnemonic: candidate.mnemonicIndex,
+          path: candidate.path.slice(0, -1).join('/'),
+        });
+        if (results.length >= 25) break;
+      }
+    }
+    return results;
+  }, [graph.nodes, graph.orderedNodeIds, linkDropdownOpen, linkQuery, node, nodeId]);
 
   if (!node) return null;
 
   const palette = theme.branches[node.branchColor];
   const fullPath = node.path.join('/');
+  const descendantCount = graph.subtreeCounts[nodeId] ?? node.childrenIds.length;
+
+  // Smart tree boundary checks
+  const parent = node.parentId ? graph.nodes[node.parentId] : null;
+  const siblings = parent ? parent.childrenIds : [];
+  const siblingIdx = siblings.indexOf(nodeId);
+  const canMoveUp = Boolean(parent && siblingIdx > 0);
+  const canMoveDown = Boolean(parent && siblingIdx >= 0 && siblingIdx < siblings.length - 1);
+  const canPromote = Boolean(parent && node.depth > 1);
+  const canDemote = Boolean(parent && siblingIdx > 0);
 
   const outgoingLinks = graph.crossLinks.filter((l) => l.sourceId === nodeId);
   const incomingLinks = graph.crossLinks.filter((l) => l.targetId === nodeId);
+
+  const noteDirty = noteDraft.replace(/\s*\r?\n\s*/g, ' · ').trim() !== (node.note ?? '');
+  const labelDirty = labelDraft.trim() !== '' && labelDraft.trim() !== node.label;
 
   const copyPath = () => {
     navigator.clipboard?.writeText(fullPath).catch(() => {});
@@ -101,14 +198,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const clean = labelDraft.trim();
     if (clean && clean !== node.label) {
       onUpdateNode(nodeId, { label: clean });
+    } else {
+      setLabelDraft(node.label);
     }
   };
 
   const commitNote = () => {
-    const clean = noteDraft.trim();
+    const clean = noteDraft.replace(/\s*\r?\n\s*/g, ' · ').trim();
     if (clean !== (node.note ?? '')) {
       onUpdateNode(nodeId, { note: clean });
     }
+  };
+
+  const handleQuickAddSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = newChildLabel.trim();
+    if (!raw) return;
+    const isExplicitFolder = raw.endsWith('/') || newChildKind === 'folder';
+    const clean = raw.replace(/\/+$/, '');
+    if (!clean) return;
+    onAddChild(nodeId, clean, isExplicitFolder ? 'folder' : 'topic');
+    setNewChildLabel('');
   };
 
   const inputStyle: React.CSSProperties = {
@@ -122,10 +232,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     outline: 'none',
   };
 
+  const reorderBtnStyle = (enabled: boolean): React.CSSProperties => ({
+    padding: '4px 6px',
+    borderRadius: 6,
+    border: `1px solid ${theme.surfaceBorder}`,
+    backgroundColor: theme.surfaceElevated,
+    color: theme.textSecondary,
+    cursor: enabled ? 'pointer' : 'not-allowed',
+    opacity: enabled ? 1 : 0.3,
+    display: 'flex',
+  });
+
   return (
     <aside
       style={{
-        width: 325,
+        width: 332,
         flexShrink: 0,
         height: '100%',
         backgroundColor: theme.surfaceBg,
@@ -147,7 +268,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         }}
       >
         <div style={{ minWidth: 0, flex: 1 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 4 }}>
             <span
               style={{
                 width: 9,
@@ -167,6 +288,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             >
               {node.kind} · #{node.mnemonicIndex}
             </span>
+            {labelDirty && (
+              <button
+                type="button"
+                onClick={commitLabel}
+                style={{
+                  border: 'none',
+                  borderRadius: 4,
+                  padding: '1px 6px',
+                  backgroundColor: '#06b6d4',
+                  color: '#042f2e',
+                  fontSize: 10,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Save Name
+              </button>
+            )}
           </div>
           <input
             dir="auto"
@@ -177,15 +316,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               if (e.key === 'Enter') {
                 commitLabel();
                 (e.target as HTMLInputElement).blur();
+              } else if (e.key === 'Escape') {
+                setLabelDraft(node.label);
+                (e.target as HTMLInputElement).blur();
               }
             }}
             style={{
               width: '100%',
-              background: 'transparent',
-              border: `1px solid transparent`,
+              background: labelDirty ? theme.surfaceElevated : 'transparent',
+              border: `1px solid ${labelDirty ? palette.border : 'transparent'}`,
               borderRadius: 6,
-              padding: '2px 4px',
-              marginLeft: -4,
+              padding: '2px 5px',
+              marginLeft: -5,
               fontSize: 15,
               fontWeight: 700,
               color: theme.textPrimary,
@@ -210,46 +352,22 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </button>
       </div>
 
-      {/* Quick Action Bar (+ Child, + Sibling, Delete) */}
+      {/* Quick Action Bar (+ Child, + Sibling, Delete with Confirm) */}
       <div
         style={{
           padding: '9px 14px',
           borderBottom: `1px solid ${theme.surfaceBorder}`,
           display: 'flex',
-          alignItems: 'center',
-          gap: 6,
+          flexDirection: 'column',
+          gap: 7,
           backgroundColor: theme.surfaceElevated,
         }}
       >
-        <button
-          type="button"
-          title="Add child node (Tab)"
-          onClick={() => onAddChild(nodeId, 'New Item', node.kind === 'folder' ? 'folder' : 'topic')}
-          style={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            padding: '5px 8px',
-            borderRadius: 7,
-            border: `1px solid ${palette.border}`,
-            backgroundColor: palette.softBg,
-            color: palette.accent,
-            fontSize: 11.5,
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-        >
-          <Plus size={12} />
-          <span>Child (Tab)</span>
-        </button>
-
-        {node.parentId && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <button
             type="button"
-            title="Add sibling node (Enter)"
-            onClick={() => onAddSibling(nodeId, 'New Sibling', node.kind)}
+            title="Add child node (Tab)"
+            onClick={() => onAddChild(nodeId, 'New Item', node.kind === 'folder' ? 'folder' : 'topic')}
             style={{
               flex: 1,
               display: 'flex',
@@ -258,42 +376,135 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               gap: 4,
               padding: '5px 8px',
               borderRadius: 7,
-              border: `1px solid ${theme.surfaceBorder}`,
-              backgroundColor: theme.surfaceBg,
-              color: theme.textPrimary,
+              border: `1px solid ${palette.border}`,
+              backgroundColor: palette.softBg,
+              color: palette.accent,
               fontSize: 11.5,
               fontWeight: 600,
               cursor: 'pointer',
             }}
           >
             <Plus size={12} />
-            <span>Sibling</span>
+            <span>Child (Tab)</span>
           </button>
-        )}
 
-        {node.parentId && (
-          <button
-            type="button"
-            title="Delete node & subtree (Del)"
-            onClick={() => onDeleteNode(nodeId, false)}
+          {node.parentId && (
+            <button
+              type="button"
+              title="Add sibling node (Enter)"
+              onClick={() => onAddSibling(nodeId, 'New Sibling', node.kind === 'file' ? 'topic' : node.kind)}
+              style={{
+                flex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 4,
+                padding: '5px 8px',
+                borderRadius: 7,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceBg,
+                color: theme.textPrimary,
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <Plus size={12} />
+              <span>Sibling</span>
+            </button>
+          )}
+
+          {node.parentId && (
+            <button
+              type="button"
+              title="Delete node (requires confirmation)"
+              onClick={() =>
+                setConfirmAction((prev) => (prev === 'delete' ? null : 'delete'))
+              }
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: '5px 8px',
+                borderRadius: 7,
+                border: `1px solid ${confirmAction === 'delete' ? '#fb7185' : 'rgba(244, 63, 94, 0.35)'}`,
+                backgroundColor:
+                  confirmAction === 'delete' ? 'rgba(244, 63, 94, 0.25)' : 'rgba(244, 63, 94, 0.1)',
+                color: '#fb7185',
+                cursor: 'pointer',
+              }}
+            >
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
+
+        {/* Inline 2-step Confirmation Bar for Delete or Unwrap */}
+        {confirmAction && (
+          <div
             style={{
+              padding: '7px 9px',
+              borderRadius: 8,
+              backgroundColor: 'rgba(159, 18, 57, 0.2)',
+              border: '1px solid rgba(251, 113, 133, 0.5)',
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
-              padding: '5px 8px',
-              borderRadius: 7,
-              border: '1px solid rgba(244, 63, 94, 0.35)',
-              backgroundColor: 'rgba(244, 63, 94, 0.1)',
-              color: '#fb7185',
-              cursor: 'pointer',
+              justifyContent: 'space-between',
+              gap: 6,
             }}
           >
-            <Trash2 size={13} />
-          </button>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, color: '#fecdd3' }}>
+              <AlertTriangle size={12} style={{ color: '#fb7185', flexShrink: 0 }} />
+              <span>
+                {confirmAction === 'delete'
+                  ? descendantCount > 0
+                    ? `Delete "${node.label}" (+${descendantCount} items)?`
+                    : `Delete "${node.label}"?`
+                  : `Unwrap "${node.label}" & keep ${node.childrenIds.length} children?`}
+              </span>
+            </span>
+            <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => {
+                  const keep = confirmAction === 'unwrap';
+                  setConfirmAction(null);
+                  onDeleteNode(nodeId, keep);
+                }}
+                style={{
+                  border: 'none',
+                  borderRadius: 6,
+                  padding: '3px 8px',
+                  backgroundColor: '#e11d48',
+                  color: '#fff',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Confirm
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                style={{
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  borderRadius: 6,
+                  padding: '3px 7px',
+                  backgroundColor: theme.surfaceBg,
+                  color: theme.textSecondary,
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
         )}
       </div>
 
-      {/* Tree Reorder & Duplicate Bar */}
+      {/* Tree Reorder & Duplicate Bar (Smart disabled states) */}
       {node.parentId && (
         <div
           style={{
@@ -308,65 +519,37 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <button
               type="button"
-              title="Move up (Alt+Up)"
-              onClick={() => onMoveOrder(nodeId, 'up')}
-              style={{
-                padding: '4px 6px',
-                borderRadius: 6,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceElevated,
-                color: theme.textSecondary,
-                cursor: 'pointer',
-                display: 'flex',
-              }}
+              disabled={!canMoveUp}
+              title={canMoveUp ? 'Move up (Alt+Up)' : 'Already first sibling'}
+              onClick={() => canMoveUp && onMoveOrder(nodeId, 'up')}
+              style={reorderBtnStyle(canMoveUp)}
             >
               <ArrowUp size={12} />
             </button>
             <button
               type="button"
-              title="Move down (Alt+Down)"
-              onClick={() => onMoveOrder(nodeId, 'down')}
-              style={{
-                padding: '4px 6px',
-                borderRadius: 6,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceElevated,
-                color: theme.textSecondary,
-                cursor: 'pointer',
-                display: 'flex',
-              }}
+              disabled={!canMoveDown}
+              title={canMoveDown ? 'Move down (Alt+Down)' : 'Already last sibling'}
+              onClick={() => canMoveDown && onMoveOrder(nodeId, 'down')}
+              style={reorderBtnStyle(canMoveDown)}
             >
               <ArrowDown size={12} />
             </button>
             <button
               type="button"
-              title="Outdent / Promote (Alt+Left)"
-              onClick={() => onPromote(nodeId)}
-              style={{
-                padding: '4px 6px',
-                borderRadius: 6,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceElevated,
-                color: theme.textSecondary,
-                cursor: 'pointer',
-                display: 'flex',
-              }}
+              disabled={!canPromote}
+              title={canPromote ? 'Outdent / Promote (Alt+Left)' : 'Cannot promote above root'}
+              onClick={() => canPromote && onPromote(nodeId)}
+              style={reorderBtnStyle(canPromote)}
             >
               <ArrowLeft size={12} />
             </button>
             <button
               type="button"
-              title="Indent / Nest (Alt+Right)"
-              onClick={() => onDemote(nodeId)}
-              style={{
-                padding: '4px 6px',
-                borderRadius: 6,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceElevated,
-                color: theme.textSecondary,
-                cursor: 'pointer',
-                display: 'flex',
-              }}
+              disabled={!canDemote}
+              title={canDemote ? 'Indent / Nest under previous sibling (Alt+Right)' : 'No previous sibling'}
+              onClick={() => canDemote && onDemote(nodeId)}
+              style={reorderBtnStyle(canDemote)}
             >
               <ArrowRight size={12} />
             </button>
@@ -398,15 +581,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {node.childrenIds.length > 0 && (
               <button
                 type="button"
-                title="Delete this node only (keep children)"
-                onClick={() => onDeleteNode(nodeId, true)}
+                title="Delete this node only & keep children (asks confirmation)"
+                onClick={() =>
+                  setConfirmAction((prev) => (prev === 'unwrap' ? null : 'unwrap'))
+                }
                 style={{
                   padding: '4px 7px',
                   borderRadius: 6,
-                  border: `1px solid ${theme.surfaceBorder}`,
+                  border: `1px solid ${confirmAction === 'unwrap' ? '#fb7185' : theme.surfaceBorder}`,
                   backgroundColor: theme.surfaceElevated,
-                  color: theme.textMuted,
+                  color: theme.textSecondary,
                   fontSize: 10.5,
+                  fontWeight: 600,
                   cursor: 'pointer',
                 }}
               >
@@ -418,43 +604,216 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       )}
 
       {/* Body */}
-      <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 15 }}>
-        {/* Quick Add Named Child */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (!newChildLabel.trim()) return;
-            onAddChild(
-              nodeId,
-              newChildLabel.trim().replace(/\/$/, ''),
-              newChildLabel.trim().endsWith('/') ? 'folder' : 'topic'
-            );
-            setNewChildLabel('');
-          }}
-          style={{ display: 'flex', gap: 6 }}
-        >
-          <input
-            value={newChildLabel}
-            onChange={(e) => setNewChildLabel(e.target.value)}
-            placeholder="Quick add child (e.g. Auth/ or API.ts)"
-            style={inputStyle}
-          />
-          <button
-            type="submit"
-            style={{
-              padding: '0 10px',
-              borderRadius: 7,
-              border: 'none',
-              backgroundColor: palette.accent,
-              color: '#090d16',
-              fontSize: 12,
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
-          >
-            Add
-          </button>
+      <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        {/* Quick Add Named Child (with Folder / Auto toggle) */}
+        <form onSubmit={handleQuickAddSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 5 }}>
+            <input
+              value={newChildLabel}
+              onChange={(e) => setNewChildLabel(e.target.value)}
+              placeholder={
+                newChildKind === 'folder'
+                  ? 'New folder name...'
+                  : 'Add child (e.g. Auth/ or API.ts)'
+              }
+              style={inputStyle}
+            />
+            <button
+              type="button"
+              title={newChildKind === 'folder' ? 'Adding as Folder (/)' : 'Auto-detect (/ = folder)'}
+              onClick={() => setNewChildKind((k) => (k === 'folder' ? 'auto' : 'folder'))}
+              style={{
+                padding: '0 8px',
+                borderRadius: 7,
+                border: `1px solid ${newChildKind === 'folder' ? palette.accent : theme.surfaceBorder}`,
+                backgroundColor: newChildKind === 'folder' ? palette.softBg : theme.surfaceElevated,
+                color: newChildKind === 'folder' ? palette.accent : theme.textMuted,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+              }}
+            >
+              <FolderPlus size={13} />
+            </button>
+            <button
+              type="submit"
+              style={{
+                padding: '0 11px',
+                borderRadius: 7,
+                border: 'none',
+                backgroundColor: palette.accent,
+                color: '#090d16',
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              Add
+            </button>
+          </div>
         </form>
+
+        {/* Open With Installed Software / IDE + Real Disk Sync */}
+        <div
+          style={{
+            padding: '10px 11px',
+            borderRadius: 10,
+            backgroundColor: theme.surfaceElevated,
+            border: `1px solid ${theme.surfaceBorder}`,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                color: theme.textMuted,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+            >
+              <ExternalLink size={11} style={{ color: '#22d3ee' }} />
+              <span>Open With</span>
+              {baseFolder && diskStatus.checked && (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    padding: '1px 5px',
+                    borderRadius: 4,
+                    backgroundColor: diskStatus.exists
+                      ? 'rgba(52, 211, 153, 0.14)'
+                      : 'rgba(251, 191, 36, 0.14)',
+                    color: diskStatus.exists ? '#34d399' : '#fbbf24',
+                    textTransform: 'none',
+                  }}
+                >
+                  {diskStatus.exists ? 'On Disk' : 'Virtual'}
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              onClick={onPickBaseFolder}
+              title="Link local base folder for this map"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 3,
+                border: `1px solid ${theme.surfaceBorder}`,
+                backgroundColor: theme.surfaceBg,
+                color: theme.textSecondary,
+                borderRadius: 6,
+                padding: '2px 7px',
+                fontSize: 10.5,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              <FolderOpen size={11} />
+              <span>{baseFolder ? 'Change Root' : 'Link Folder'}</span>
+            </button>
+          </div>
+
+          {!baseFolder ? (
+            <input
+              value=""
+              onChange={(e) => onSetBaseFolder(e.target.value)}
+              placeholder="Paste Base Folder path (e.g. C:\Projects\MyApp)..."
+              style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
+            />
+          ) : (
+            <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
+              Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
+            </div>
+          )}
+
+          {/* Create Folder/File on Disk if linked to a real Base Folder & not on disk yet */}
+          {baseFolder && diskStatus.checked && !diskStatus.exists && (
+            <button
+              type="button"
+              disabled={creatingDisk}
+              onClick={async () => {
+                setCreatingDisk(true);
+                const ok = await onCreateOnDisk(nodeId);
+                setCreatingDisk(false);
+                if (ok) {
+                  setDiskStatus((s) => ({ ...s, exists: true }));
+                }
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 5,
+                padding: '6px 9px',
+                borderRadius: 7,
+                border: '1px solid rgba(52, 211, 153, 0.45)',
+                backgroundColor: 'rgba(16, 185, 129, 0.14)',
+                color: '#34d399',
+                fontSize: 11.5,
+                fontWeight: 700,
+                cursor: creatingDisk ? 'wait' : 'pointer',
+              }}
+            >
+              {node.kind === 'folder' ? <FolderPlus size={13} /> : <FilePlus2 size={13} />}
+              <span>
+                {creatingDisk
+                  ? 'Creating...'
+                  : node.kind === 'folder'
+                    ? 'Create Real Folder on Disk'
+                    : 'Create File on Disk'}
+              </span>
+            </button>
+          )}
+
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+            {installedApps.map((app) => {
+              const enabled = Boolean(baseFolder && (!diskStatus.checked || diskStatus.exists));
+              return (
+                <button
+                  key={app.id}
+                  type="button"
+                  disabled={!enabled}
+                  onClick={() => onOpenWith(app.id, nodeId)}
+                  title={
+                    !baseFolder
+                      ? 'Link a Base Folder first'
+                      : !diskStatus.exists && diskStatus.checked
+                        ? 'Create folder/file on disk first'
+                        : `Open "${node.label}" in ${app.name}`
+                  }
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    padding: '4px 8px',
+                    borderRadius: 7,
+                    border: `1px solid ${enabled ? theme.surfaceBorder : 'transparent'}`,
+                    backgroundColor: theme.surfaceBg,
+                    color: enabled ? theme.textPrimary : theme.textMuted,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    cursor: enabled ? 'pointer' : 'not-allowed',
+                    opacity: enabled ? 1 : 0.45,
+                  }}
+                >
+                  {app.kind === 'terminal' ? (
+                    <Terminal size={11} style={{ color: '#34d399' }} />
+                  ) : (
+                    <ExternalLink size={10} style={{ color: palette.accent }} />
+                  )}
+                  <span>{app.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Kind & Branch Color */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -508,11 +867,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
             <span style={{ fontSize: 10.5, fontWeight: 600, textTransform: 'uppercase', color: theme.textMuted }}>
               Color
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               {PALETTE_ORDER.map((c: PaletteColorKey) => (
                 <button
                   key={c}
@@ -531,6 +890,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }}
                 />
               ))}
+              {node.colorOverride && node.depth > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onUpdateNode(nodeId, { colorOverride: undefined })}
+                  title="Reset to inherited branch color"
+                  style={{
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    borderRadius: 5,
+                    backgroundColor: theme.surfaceElevated,
+                    color: theme.textMuted,
+                    fontSize: 9.5,
+                    padding: '1px 5px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Auto
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -539,15 +916,41 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         <div>
           <div
             style={{
-              fontSize: 10.5,
-              fontWeight: 600,
-              textTransform: 'uppercase',
-              letterSpacing: '0.05em',
-              color: theme.textMuted,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
               marginBottom: 6,
             }}
           >
-            Note / Annotation
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 600,
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
+                color: theme.textMuted,
+              }}
+            >
+              Note / Annotation
+            </span>
+            {noteDirty && (
+              <button
+                type="button"
+                onClick={commitNote}
+                style={{
+                  border: 'none',
+                  borderRadius: 5,
+                  padding: '2px 7px',
+                  backgroundColor: '#06b6d4',
+                  color: '#042f2e',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Save Note
+              </button>
+            )}
           </div>
           <textarea
             dir="auto"
@@ -555,103 +958,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             value={noteDraft}
             onChange={(e) => setNoteDraft(e.target.value)}
             onBlur={commitNote}
-            placeholder="Add description or note..."
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                commitNote();
+                (e.target as HTMLTextAreaElement).blur();
+              }
+            }}
+            placeholder="Add description or note (Ctrl+Enter to save)..."
             style={{ ...inputStyle, resize: 'vertical', fontFamily: 'inherit' }}
           />
-        </div>
-
-        {/* Open With Installed Software / IDE */}
-        <div
-          style={{
-            padding: '10px 11px',
-            borderRadius: 10,
-            backgroundColor: theme.surfaceElevated,
-            border: `1px solid ${theme.surfaceBorder}`,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 8,
-          }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
-            <span
-              style={{
-                fontSize: 10.5,
-                fontWeight: 700,
-                textTransform: 'uppercase',
-                letterSpacing: '0.05em',
-                color: theme.textMuted,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
-            >
-              <ExternalLink size={11} style={{ color: '#22d3ee' }} />
-              <span>Open With Installed App</span>
-            </span>
-            <button
-              type="button"
-              onClick={onPickBaseFolder}
-              title="Link local base folder for this map"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceBg,
-                color: theme.textSecondary,
-                borderRadius: 6,
-                padding: '2px 7px',
-                fontSize: 10.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <FolderOpen size={11} />
-              <span>{baseFolder ? 'Change Root' : 'Link Folder'}</span>
-            </button>
-          </div>
-
-          {!baseFolder ? (
-            <input
-              value=""
-              onChange={(e) => onSetBaseFolder(e.target.value)}
-              placeholder="Paste Base Folder path (e.g. C:\Projects\MyApp)..."
-              style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
-            />
-          ) : (
-            <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
-              Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
-            </div>
-          )}
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-            {installedApps.map((app) => (
-              <button
-                key={app.id}
-                type="button"
-                disabled={!baseFolder}
-                onClick={() => onOpenWith(app.id, nodeId)}
-                title={baseFolder ? `Open "${node.label}" in ${app.name}` : 'Link a Base Folder first'}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  padding: '4px 8px',
-                  borderRadius: 7,
-                  border: `1px solid ${baseFolder ? theme.surfaceBorder : 'transparent'}`,
-                  backgroundColor: theme.surfaceBg,
-                  color: baseFolder ? theme.textPrimary : theme.textMuted,
-                  fontSize: 11,
-                  fontWeight: 600,
-                  cursor: baseFolder ? 'pointer' : 'not-allowed',
-                  opacity: baseFolder ? 1 : 0.45,
-                }}
-              >
-                {app.kind === 'terminal' ? <Terminal size={11} style={{ color: '#34d399' }} /> : <ExternalLink size={10} style={{ color: palette.accent }} />}
-                <span>{app.name}</span>
-              </button>
-            ))}
-          </div>
         </div>
 
         {/* Full Path */}
@@ -726,71 +1042,139 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <Tag size={11} />
             <span>Tags &amp; Badges</span>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 6 }}>
-            {node.badges.map((b) => (
-              <span
-                key={b}
-                style={{
-                  fontSize: 11,
-                  fontWeight: 600,
-                  padding: '2px 7px',
-                  borderRadius: 6,
-                  backgroundColor: palette.softBg,
-                  border: `1px solid ${palette.border}`,
-                  color: palette.accent,
-                }}
-              >
-                {b}
-              </span>
-            ))}
-            {node.tags.map((t) => (
-              <span
-                key={t}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  fontSize: 11,
-                  padding: '2px 7px',
-                  borderRadius: 6,
-                  backgroundColor: theme.surfaceElevated,
-                  border: `1px solid ${theme.surfaceBorder}`,
-                  color: theme.textSecondary,
-                }}
-              >
-                #{t}
-                <X
-                  size={10}
-                  style={{ cursor: 'pointer', opacity: 0.7 }}
-                  onClick={() =>
-                    onUpdateNode(nodeId, { tags: node.tags.filter((x) => x !== t) })
-                  }
-                />
-              </span>
-            ))}
+          {(node.badges.length > 0 || node.tags.length > 0) && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 7 }}>
+              {node.badges.map((b) => (
+                <span
+                  key={b}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    fontWeight: 600,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    backgroundColor: palette.softBg,
+                    border: `1px solid ${palette.border}`,
+                    color: palette.accent,
+                  }}
+                >
+                  {b}
+                  <X
+                    size={10}
+                    style={{ cursor: 'pointer', opacity: 0.75 }}
+                    onClick={() =>
+                      onUpdateNode(nodeId, { badges: node.badges.filter((x) => x !== b) })
+                    }
+                  />
+                </span>
+              ))}
+              {node.tags.map((t) => (
+                <span
+                  key={t}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    fontSize: 11,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    backgroundColor: theme.surfaceElevated,
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    color: theme.textSecondary,
+                  }}
+                >
+                  #{t}
+                  <X
+                    size={10}
+                    style={{ cursor: 'pointer', opacity: 0.7 }}
+                    onClick={() =>
+                      onUpdateNode(nodeId, { tags: node.tags.filter((x) => x !== t) })
+                    }
+                  />
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = newTag.trim().replace(/^[@#]/, '').replace(/\s+/g, '-');
+                if (clean && !node.tags.includes(clean)) {
+                  onUpdateNode(nodeId, { tags: [...node.tags, clean] });
+                }
+                setNewTag('');
+              }}
+              style={{ display: 'flex', gap: 3 }}
+            >
+              <input
+                value={newTag}
+                onChange={(e) => setNewTag(e.target.value)}
+                placeholder="+ @tag"
+                style={{ ...inputStyle, fontSize: 11.2, padding: '4px 7px' }}
+              />
+              {newTag.trim() && (
+                <button
+                  type="submit"
+                  style={{
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '0 7px',
+                    backgroundColor: palette.accent,
+                    color: '#090d16',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  +
+                </button>
+              )}
+            </form>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = newBadge.trim().replace(/[\[\]]/g, '');
+                if (clean && !node.badges.includes(clean)) {
+                  onUpdateNode(nodeId, { badges: [...node.badges, clean] });
+                }
+                setNewBadge('');
+              }}
+              style={{ display: 'flex', gap: 3 }}
+            >
+              <input
+                value={newBadge}
+                onChange={(e) => setNewBadge(e.target.value)}
+                placeholder="+ [badge]"
+                style={{ ...inputStyle, fontSize: 11.2, padding: '4px 7px' }}
+              />
+              {newBadge.trim() && (
+                <button
+                  type="submit"
+                  style={{
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '0 7px',
+                    backgroundColor: palette.accent,
+                    color: '#090d16',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  +
+                </button>
+              )}
+            </form>
           </div>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              const clean = newTag.trim().replace(/^[@#]/, '').replace(/\s+/g, '-');
-              if (clean && !node.tags.includes(clean)) {
-                onUpdateNode(nodeId, { tags: [...node.tags, clean] });
-              }
-              setNewTag('');
-            }}
-            style={{ display: 'flex', gap: 5 }}
-          >
-            <input
-              value={newTag}
-              onChange={(e) => setNewTag(e.target.value)}
-              placeholder="Add @tag..."
-              style={{ ...inputStyle, fontSize: 11.5, padding: '4px 8px' }}
-            />
-          </form>
         </div>
 
-        {/* Cross-Links */}
-        <div>
+        {/* Fast Searchable Cross-Link Picker */}
+        <div style={{ position: 'relative' }}>
           <div
             style={{
               fontSize: 10.5,
@@ -808,26 +1192,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <span>Semantic Cross-Links</span>
           </div>
 
-          <div style={{ display: 'flex', gap: 5, marginBottom: 7 }}>
-            <select
-              value={linkTargetId}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '5px 8px',
+              borderRadius: 7,
+              border: `1px solid ${linkDropdownOpen ? palette.accent : theme.surfaceBorder}`,
+              backgroundColor: theme.surfaceElevated,
+              marginBottom: 7,
+            }}
+          >
+            <Search size={12} style={{ color: theme.textMuted, flexShrink: 0 }} />
+            <input
+              value={linkQuery}
+              onFocus={() => setLinkDropdownOpen(true)}
+              onBlur={() => window.setTimeout(() => setLinkDropdownOpen(false), 160)}
               onChange={(e) => {
-                const target = e.target.value;
-                setLinkTargetId('');
-                if (target) onUpdateNode(nodeId, { addCrossLinkTargetId: target });
+                setLinkQuery(e.target.value);
+                setLinkDropdownOpen(true);
               }}
-              style={{ ...inputStyle, fontSize: 11.5, padding: '5px 7px' }}
-            >
-              <option value="">+ Link to node (-&gt;)...</option>
-              {graph.orderedNodeIds
-                .filter((id) => id !== nodeId)
-                .map((id) => (
-                  <option key={id} value={id}>
-                    {graph.nodes[id].label} (#{graph.nodes[id].mnemonicIndex})
-                  </option>
-                ))}
-            </select>
+              placeholder="Search node to link (->)..."
+              style={{
+                flex: 1,
+                border: 'none',
+                outline: 'none',
+                background: 'transparent',
+                color: theme.textPrimary,
+                fontSize: 11.5,
+              }}
+            />
           </div>
+
+          {linkDropdownOpen && linkCandidates.length > 0 && (
+            <div
+              style={{
+                position: 'absolute',
+                left: 0,
+                right: 0,
+                zIndex: 35,
+                maxHeight: 185,
+                overflowY: 'auto',
+                borderRadius: 8,
+                backgroundColor: theme.surfaceBg,
+                border: `1px solid ${theme.surfaceBorder}`,
+                boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+                padding: 4,
+              }}
+            >
+              {linkCandidates.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onUpdateNode(nodeId, { addCrossLinkTargetId: c.id });
+                    setLinkQuery('');
+                    setLinkDropdownOpen(false);
+                  }}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 6,
+                    padding: '5px 8px',
+                    borderRadius: 6,
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: theme.textPrimary,
+                    fontSize: 11.5,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    {c.label}
+                  </span>
+                  <span style={{ fontSize: 10, color: theme.textMuted, fontFamily: "'JetBrains Mono', monospace" }}>
+                    #{c.mnemonic}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {(outgoingLinks.length > 0 || incomingLinks.length > 0) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
@@ -942,7 +1391,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <button
                 type="button"
                 onClick={() => onRevealSubtree(nodeId)}
-                title="Reveal hidden labels in this branch"
+                title="Reveal hidden labels in this branch (Memory Mode)"
                 style={{
                   display: 'flex',
                   alignItems: 'center',

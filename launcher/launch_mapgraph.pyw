@@ -201,30 +201,40 @@ def detect_installed_apps() -> list[dict]:
     return apps
 
 
-def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> Path:
+def compute_intended_disk_path(root_path: str, node_path: list[str]) -> tuple[Path, Path]:
     base = Path(root_path).expanduser().resolve()
     if not base.exists():
         raise ValueError(f"Base folder not found: {base}")
 
     if not node_path or len(node_path) <= 1:
-        return base
+        return base, base
 
-    # Strip depth-0 root label and any synthetic architecture layer
     rel_parts = list(node_path[1:])
     if rel_parts and rel_parts[0] in SYNTHETIC_LAYERS:
         rel_parts = rel_parts[1:]
 
     if not rel_parts:
-        return base
+        return base, base
 
-    candidate = base.joinpath(*rel_parts)
+    target = base.joinpath(*rel_parts).resolve()
+    # Prevent path traversal outside base folder
+    target.relative_to(base)
+    return base, target
+
+
+def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> Path:
+    base, candidate = compute_intended_disk_path(root_path, node_path)
     if candidate.exists():
         return candidate
 
     # Fallback: try just the leaf segment(s) in case label was parent/file disambiguated
-    leaf_candidate = base.joinpath(label)
-    if leaf_candidate.exists():
-        return leaf_candidate
+    leaf_candidate = (base / label).resolve()
+    try:
+        leaf_candidate.relative_to(base)
+        if leaf_candidate.exists():
+            return leaf_candidate
+    except ValueError:
+        pass
 
     # Search shallowly inside base for matching basename
     target_name = Path(label).name
@@ -235,7 +245,7 @@ def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> 
         if target_name in dirnames:
             return Path(dirpath) / target_name
 
-    raise ValueError(f"Path not found under {base}: {'/'.join(rel_parts)}")
+    raise ValueError(f"Path not found under {base}: {candidate.relative_to(base)}")
 
 
 def open_with_installed_app(app_id: str, target: Path) -> str:
@@ -366,6 +376,46 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     return
                 result = scan_local_repo(target, max_files=max_files)
                 self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/check-path":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                node_path = data.get("nodePath", [])
+                label = data.get("label", "")
+                if not root_path:
+                    self._send_json(200, {"exists": False, "resolvedPath": ""})
+                    return
+                try:
+                    found = resolve_node_disk_path(root_path, node_path, label)
+                    self._send_json(200, {"exists": True, "resolvedPath": str(found), "isDir": found.is_dir()})
+                except ValueError:
+                    _, intended = compute_intended_disk_path(root_path, node_path)
+                    self._send_json(200, {"exists": False, "resolvedPath": str(intended), "isDir": False})
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+            return
+        if self.path == "/api/create-on-disk":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                root_path = data.get("rootPath", "")
+                node_path = data.get("nodePath", [])
+                kind = data.get("kind", "folder")
+                if not root_path:
+                    self._send_json(400, {"error": "No Base Folder linked."})
+                    return
+                _, target = compute_intended_disk_path(root_path, node_path)
+                if kind == "folder" or kind == "root":
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    if not target.exists():
+                        target.touch()
+                self._send_json(200, {"ok": True, "created": str(target), "isDir": target.is_dir()})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

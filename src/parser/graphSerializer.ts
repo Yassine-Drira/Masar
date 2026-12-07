@@ -48,21 +48,34 @@ function formatNodeInlineTokens(node: MapNode, graph: MapGraph, useHashComment: 
   const outgoing = graph.crossLinks.filter((l) => l.sourceId === node.id);
   const missingLinks = outgoing.filter((l) => {
     const tgtLabel = graph.nodes[l.targetId]?.label ?? '';
-    return !(node.note ?? '').toLowerCase().includes(`-> ${tgtLabel.toLowerCase()}`);
+    const noteLowerCheck = (node.note ?? '').toLowerCase();
+    return (
+      !noteLowerCheck.includes(`-> ${tgtLabel.toLowerCase()}`) &&
+      !noteLowerCheck.includes(`[[${tgtLabel.toLowerCase()}]]`)
+    );
   });
 
   const commentPrefix = useHashComment ? '#' : '::';
-  if (node.note) {
-    parts.push(`${commentPrefix} ${node.note}`);
+  const cleanNote = node.note?.replace(/\s*\r?\n\s*/g, ' · ').trim();
+  if (cleanNote) {
+    parts.push(`${commentPrefix} ${cleanNote}`);
   }
 
   if (missingLinks.length > 0) {
-    const tgtLabel = graph.nodes[missingLinks[0].targetId]?.label;
-    if (tgtLabel) {
-      if (node.note) {
-        parts.push(`-> ${tgtLabel}`);
+    const targetLabels = missingLinks
+      .map((l) => graph.nodes[l.targetId]?.label)
+      .filter((x): x is string => Boolean(x));
+    if (targetLabels.length > 0) {
+      if (cleanNote && cleanNote.includes('->')) {
+        parts.push(targetLabels.map((t) => `[[${t}]]`).join(' '));
       } else {
-        parts.push(`${commentPrefix} links -> ${tgtLabel}`);
+        const first = targetLabels[0];
+        const extras = targetLabels.slice(1).map((t) => `[[${t}]]`).join(' ');
+        if (cleanNote) {
+          parts.push(`-> ${first}${extras ? ` ${extras}` : ''}`);
+        } else {
+          parts.push(`${commentPrefix} links -> ${first}${extras ? ` ${extras}` : ''}`);
+        }
       }
     }
   }
@@ -183,6 +196,18 @@ export interface NodeEditPatch {
   removeCrossLinkId?: string;
 }
 
+function uniquifyChildLabel(copy: MapGraph, parent: MapNode, desired: string): string {
+  const base = desired.replace(/\s*\r?\n\s*/g, ' ').trim() || 'New Item';
+  const existing = new Set(
+    parent.childrenIds.map((cid) => copy.nodes[cid]?.label.toLowerCase()).filter(Boolean)
+  );
+  if (!existing.has(base.toLowerCase())) return base;
+
+  let n = 2;
+  while (existing.has(`${base} ${n}`.toLowerCase())) n++;
+  return `${base} ${n}`;
+}
+
 export function addChildNodeToText(
   graph: MapGraph,
   parentId: string,
@@ -194,7 +219,7 @@ export function addChildNodeToText(
   if (!parent) return { text: serializeGraphToText(copy), newPath: [] };
 
   const newId = `temp_new_${Date.now()}`;
-  const cleanLabel = label.trim() || 'New Node';
+  const cleanLabel = uniquifyChildLabel(copy, parent, label || 'New Item');
   const newPath = [...parent.path, cleanLabel];
 
   copy.nodes[newId] = {
@@ -234,7 +259,7 @@ export function addSiblingNodeToText(
   if (!parent) return { text: serializeGraphToText(copy), newPath: [] };
 
   const newId = `temp_sib_${Date.now()}`;
-  const cleanLabel = label.trim() || 'New Item';
+  const cleanLabel = uniquifyChildLabel(copy, parent, label || 'New Item');
   const newPath = [...parent.path, cleanLabel];
 
   copy.nodes[newId] = {
@@ -275,11 +300,12 @@ export function updateNodeInText(
   if (!node) return { text: serializeGraphToText(copy), updatedPath: [] };
 
   if (patch.label !== undefined) {
-    const clean = patch.label.trim().replace(/\/+$/, '');
+    const clean = patch.label.replace(/\s*\r?\n\s*/g, ' ').trim().replace(/\/+$/, '');
     if (clean) node.label = clean;
   }
   if (patch.note !== undefined) {
-    node.note = patch.note.trim() || undefined;
+    const singleLine = patch.note.replace(/\s*\r?\n\s*/g, ' · ').trim();
+    node.note = singleLine || undefined;
   }
   if (patch.kind !== undefined) {
     node.kind = patch.kind;
@@ -290,7 +316,11 @@ export function updateNodeInText(
   }
   if ('colorOverride' in patch) {
     node.colorOverride = patch.colorOverride;
-    if (patch.colorOverride) node.branchColor = patch.colorOverride;
+    if (patch.colorOverride) {
+      node.branchColor = patch.colorOverride;
+    } else if (node.parentId && copy.nodes[node.parentId]) {
+      node.branchColor = copy.nodes[node.parentId].branchColor;
+    }
   }
   if (patch.tags !== undefined) {
     node.tags = patch.tags;
@@ -304,19 +334,27 @@ export function updateNodeInText(
     if (link && node.note) {
       const targetName = copy.nodes[link.targetId]?.label;
       if (targetName) {
-        node.note = node.note
-          .replace(new RegExp(`\\s*->\\s*${targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'), '')
-          .trim() || undefined;
+        const esc = targetName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        node.note =
+          node.note
+            .replace(new RegExp(`\\s*(?:links\\s*)?->\\s*${esc}`, 'i'), '')
+            .replace(new RegExp(`\\s*\\[\\[${esc}\\]\\]`, 'i'), '')
+            .trim() || undefined;
       }
     }
   }
   if (patch.addCrossLinkTargetId && copy.nodes[patch.addCrossLinkTargetId]) {
-    copy.crossLinks.push({
-      id: `new_${Date.now()}`,
-      sourceId: nodeId,
-      targetId: patch.addCrossLinkTargetId,
-      label: 'links to',
-    });
+    const alreadyExists = copy.crossLinks.some(
+      (l) => l.sourceId === nodeId && l.targetId === patch.addCrossLinkTargetId
+    );
+    if (!alreadyExists) {
+      copy.crossLinks.push({
+        id: `new_${Date.now()}`,
+        sourceId: nodeId,
+        targetId: patch.addCrossLinkTargetId,
+        label: 'links to',
+      });
+    }
   }
 
   const parent = node.parentId ? copy.nodes[node.parentId] : null;

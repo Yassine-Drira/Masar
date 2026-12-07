@@ -301,4 +301,37 @@ describe('Universal Deterministic Parser & Layout', () => {
     const hierarchy = computeGraphLayout(g, { mode: 'hierarchy', compact: true });
     expect(hierarchy.edges.some((e) => e.isBusSpine)).toBe(true);
   });
+
+  it('sanitizes multiline notes, auto-uniquifies duplicate child names, and preserves multiple cross-links', () => {
+    let g = parseTextToGraph('Root/\n  TargetA/\n  TargetB/', 'indented');
+    const rootId = g.rootIds[0];
+
+    const c1 = addChildNodeToText(g, rootId, 'New Folder', 'folder');
+    g = parseTextToGraph(c1.text, 'indented');
+    const c2 = addChildNodeToText(g, rootId, 'New Folder', 'folder');
+    g = parseTextToGraph(c2.text, 'indented');
+
+    const childLabels = g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label);
+    expect(childLabels).toContain('New Folder');
+    expect(childLabels).toContain('New Folder 2');
+
+    const nfId = Object.values(g.nodes).find((n) => n.label === 'New Folder')!.id;
+    const tA = Object.values(g.nodes).find((n) => n.label === 'TargetA')!.id;
+    const tB = Object.values(g.nodes).find((n) => n.label === 'TargetB')!.id;
+
+    // Multi-line note must stay on one node without spawning fake siblings
+    const u1 = updateNodeInText(g, nfId, {
+      note: 'Line one\nLine two',
+      addCrossLinkTargetId: tA,
+    });
+    g = parseTextToGraph(u1.text, 'indented');
+    expect(g.stats.totalNodes).toBe(5);
+
+    const nf2 = Object.values(g.nodes).find((n) => n.label === 'New Folder')!;
+    expect(nf2.note).toContain('Line one · Line two');
+
+    const u2 = updateNodeInText(g, nf2.id, { addCrossLinkTargetId: tB });
+    g = parseTextToGraph(u2.text, 'indented');
+    expect(g.crossLinks.length).toBe(2);
+  });
 });

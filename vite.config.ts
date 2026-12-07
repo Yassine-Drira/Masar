@@ -188,24 +188,36 @@ function detectInstalledApps(): DetectedApp[] {
   return apps;
 }
 
-function resolveNodeDiskPath(rootPath: string, nodePath: string[], label: string): string {
+function computeIntendedDiskPath(rootPath: string, nodePath: string[]): { base: string; target: string } {
   const base = path.resolve(rootPath);
   if (!fs.existsSync(base)) throw new Error(`Base folder not found: ${base}`);
-  if (!nodePath || nodePath.length <= 1) return base;
+  if (!nodePath || nodePath.length <= 1) return { base, target: base };
 
   let relParts = nodePath.slice(1);
   if (relParts.length > 0 && SYNTHETIC_LAYERS.has(relParts[0])) {
     relParts = relParts.slice(1);
   }
-  if (relParts.length === 0) return base;
+  if (relParts.length === 0) return { base, target: base };
 
-  const candidate = path.join(base, ...relParts);
-  if (fs.existsSync(candidate)) return candidate;
+  const target = path.resolve(base, ...relParts);
+  const relCheck = path.relative(base, target);
+  if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+    throw new Error('Path escapes base folder');
+  }
+  return { base, target };
+}
 
-  const leafCandidate = path.join(base, label);
-  if (fs.existsSync(leafCandidate)) return leafCandidate;
+function resolveNodeDiskPath(rootPath: string, nodePath: string[], label: string): string {
+  const { base, target } = computeIntendedDiskPath(rootPath, nodePath);
+  if (fs.existsSync(target)) return target;
 
-  throw new Error(`Path not found under ${base}: ${relParts.join('/')}`);
+  const leafCandidate = path.resolve(base, label);
+  const relCheck = path.relative(base, leafCandidate);
+  if (!relCheck.startsWith('..') && !path.isAbsolute(relCheck) && fs.existsSync(leafCandidate)) {
+    return leafCandidate;
+  }
+
+  throw new Error(`Path not found under ${base}: ${path.relative(base, target)}`);
 }
 
 function openWithApp(appId: string, target: string): string {
@@ -265,6 +277,77 @@ function localRepoPlugin(): Plugin {
   return {
     name: 'mapgraph-local-repo-api',
     configureServer(server) {
+      server.middlewares.use('/api/check-path', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[]; label?: string };
+            if (!p.rootPath) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ exists: false, resolvedPath: '' }));
+              return;
+            }
+            try {
+              const found = resolveNodeDiskPath(p.rootPath, p.nodePath ?? [], p.label ?? '');
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ exists: true, resolvedPath: found, isDir: fs.statSync(found).isDirectory() }));
+            } catch {
+              const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ exists: false, resolvedPath: target, isDir: false }));
+            }
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Check failed' }));
+          }
+        });
+      });
+
+      server.middlewares.use('/api/create-on-disk', (req, res) => {
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end();
+          return;
+        }
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          try {
+            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[]; kind?: string };
+            if (!p.rootPath) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: 'No Base Folder linked.' }));
+              return;
+            }
+            const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
+            if (p.kind === 'folder' || p.kind === 'root') {
+              fs.mkdirSync(target, { recursive: true });
+            } else {
+              fs.mkdirSync(path.dirname(target), { recursive: true });
+              if (!fs.existsSync(target)) fs.writeFileSync(target, '', 'utf8');
+            }
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ ok: true, created: target, isDir: fs.statSync(target).isDirectory() }));
+          } catch (err) {
+            res.statusCode = 400;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Create failed' }));
+          }
+        });
+      });
+
       server.middlewares.use('/api/installed-apps', (_req, res) => {
         res.statusCode = 200;
         res.setHeader('Content-Type', 'application/json');

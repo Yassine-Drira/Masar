@@ -102,9 +102,13 @@ export function App() {
     { id: 'terminal', name: 'Terminal', kind: 'terminal', bin: 'terminal' },
     { id: 'default', name: 'Default App', kind: 'system', bin: 'default' },
   ]);
-  const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(
-    null
-  );
+  const [contextMenu, setContextMenu] = useState<{
+    nodeId: string;
+    x: number;
+    y: number;
+    confirmDelete?: boolean;
+  } | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
 
   const showToast = useCallback((msg: string, isError = false) => {
@@ -219,6 +223,34 @@ export function App() {
         showToast(`Opened "${node.label}" in ${data.app}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : 'Open failed', true);
+      }
+    },
+    [activeMap.rootPath, graph.nodes, showToast]
+  );
+
+  const handleCreateOnDisk = useCallback(
+    async (nodeId: string): Promise<boolean> => {
+      const node = graph.nodes[nodeId];
+      if (!node || !activeMap.rootPath) return false;
+      try {
+        const resp = await fetch('/api/create-on-disk', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rootPath: activeMap.rootPath,
+            nodePath: node.path,
+            kind: node.kind,
+          }),
+        });
+        const data = (await resp.json()) as { ok?: boolean; created?: string; error?: string };
+        if (!resp.ok || !data.ok) {
+          throw new Error(data.error || 'Could not create on disk');
+        }
+        showToast(`Created on disk: ${data.created}`);
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Create on disk failed', true);
+        return false;
       }
     },
     [activeMap.rootPath, graph.nodes, showToast]
@@ -538,6 +570,8 @@ export function App() {
         setMapsModalOpen(false);
         setInsightsOpen(false);
         setHighlightedPathIds(null);
+        setPendingDeleteId(null);
+        setContextMenu(null);
         return;
       }
 
@@ -579,10 +613,10 @@ export function App() {
         handleAddChild(selectedId, 'New Item', curr.kind === 'folder' ? 'folder' : 'topic');
       } else if (e.key === 'Enter' && curr.parentId) {
         e.preventDefault();
-        handleAddSibling(selectedId, 'New Sibling', curr.kind);
+        handleAddSibling(selectedId, 'New Sibling', curr.kind === 'file' ? 'topic' : curr.kind);
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && curr.parentId) {
         e.preventDefault();
-        handleDeleteNode(selectedId, false);
+        setPendingDeleteId(selectedId);
       } else if (e.key === ' ') {
         e.preventDefault();
         if (memoryMode && curr.depth >= memoryDepthThreshold && !revealedIds.has(selectedId)) {
@@ -1325,31 +1359,137 @@ export function App() {
                     <CopyPlus size={12} />
                     <span>Clone Subtree (Ctrl+D)</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleDeleteNode(contextMenu.nodeId, false);
-                      setContextMenu(null);
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      padding: '5px 8px',
-                      borderRadius: 7,
-                      border: 'none',
-                      backgroundColor: 'transparent',
-                      color: '#fb7185',
-                      fontSize: 12,
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                    }}
-                  >
-                    <Trash2 size={12} />
-                    <span>Delete (Del)</span>
-                  </button>
+                  {contextMenu.confirmDelete ? (
+                    <div style={{ display: 'flex', gap: 4, padding: '4px 6px' }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleDeleteNode(contextMenu.nodeId, false);
+                          setContextMenu(null);
+                        }}
+                        style={{
+                          flex: 1,
+                          border: 'none',
+                          borderRadius: 6,
+                          padding: '5px 8px',
+                          backgroundColor: '#e11d48',
+                          color: '#fff',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Confirm Delete
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setContextMenu((cm) => (cm ? { ...cm, confirmDelete: false } : null))
+                        }
+                        style={{
+                          border: `1px solid ${theme.surfaceBorder}`,
+                          borderRadius: 6,
+                          padding: '5px 8px',
+                          backgroundColor: theme.surfaceElevated,
+                          color: theme.textSecondary,
+                          fontSize: 11.5,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setContextMenu((cm) => (cm ? { ...cm, confirmDelete: true } : null))
+                      }
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '5px 8px',
+                        borderRadius: 7,
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: '#fb7185',
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <Trash2 size={12} />
+                      <span>Delete (Del)</span>
+                    </button>
+                  )}
                 </>
               )}
+            </div>
+          )}
+
+          {pendingDeleteId && graph.nodes[pendingDeleteId] && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 16,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                zIndex: 65,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 10,
+                padding: '9px 14px',
+                borderRadius: 11,
+                backgroundColor: theme.surfaceBg,
+                border: '1.5px solid #fb7185',
+                boxShadow: '0 14px 36px rgba(0, 0, 0, 0.48)',
+                fontSize: 12.5,
+                color: theme.textPrimary,
+              }}
+            >
+              <span>
+                Delete <strong>{graph.nodes[pendingDeleteId].label}</strong>
+                {(graph.subtreeCounts[pendingDeleteId] ?? 0) > 0
+                  ? ` (+${graph.subtreeCounts[pendingDeleteId]} children)`
+                  : ''}
+                ?
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = pendingDeleteId;
+                  setPendingDeleteId(null);
+                  handleDeleteNode(id, false);
+                }}
+                style={{
+                  border: 'none',
+                  borderRadius: 7,
+                  padding: '5px 11px',
+                  backgroundColor: '#e11d48',
+                  color: '#fff',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Confirm Delete
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingDeleteId(null)}
+                style={{
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  borderRadius: 7,
+                  padding: '5px 10px',
+                  backgroundColor: theme.surfaceElevated,
+                  color: theme.textSecondary,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancel
+              </button>
             </div>
           )}
 
@@ -1397,6 +1537,7 @@ export function App() {
             onSetBaseFolder={(folder) => updateActiveMap({ rootPath: folder.trim() || undefined })}
             onPickBaseFolder={handlePickBaseFolder}
             onOpenWith={handleOpenWith}
+            onCreateOnDisk={handleCreateOnDisk}
           />
         )}
       </div>

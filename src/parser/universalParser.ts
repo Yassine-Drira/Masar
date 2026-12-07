@@ -315,7 +315,28 @@ function extractMetadata(
     note = note ? `${folderParenMatch[2].trim()} • ${note}` : folderParenMatch[2].trim();
   }
 
-  // 3. Extract WikiLinks [[Target]] or [[Target|Label]] from text or note
+  // 3. Extract `-> Target` from note first so `-> TargetA [[TargetB]]` keeps primary arrow target & wiki extras distinct
+  if (note) {
+    const arrowInNote = note.match(/^(.*?)\s*->\s*([^\[\]]+?)(?=\s*\[\[|$)/);
+    if (arrowInNote) {
+      const prefixParts = arrowInNote[1].split('·').map((s) => s.trim()).filter(Boolean);
+      const linkLabel = prefixParts.length > 0 ? prefixParts[prefixParts.length - 1] : 'links to';
+      const target = arrowInNote[2].trim();
+      if (target) {
+        linkTargets.push({ target, label: linkLabel });
+      }
+      // Extract and strip trailing [[Target]] tokens appended after `->` so repeated serializations remain clean
+      note = note.replace(/(?:\s+\[\[[^\]|]+(?:\|[^\]]+)?\]\])+\s*$/, (m) => {
+        m.replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_wm, wt: string, wa?: string) => {
+          linkTargets.push({ target: wt.trim(), label: wa?.trim() || 'links to' });
+          return '';
+        });
+        return '';
+      });
+    }
+  }
+
+  // 4. Extract WikiLinks [[Target]] or [[Target|Label]] from text or remaining note
   const wikiRe = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
   text = text.replace(wikiRe, (_m, target: string, alias?: string) => {
     const cleanTarget = target.trim();
@@ -328,19 +349,6 @@ function extractMetadata(
       linkTargets.push({ target: cleanTarget, label: alias?.trim() || 'links to' });
       return alias ? alias.trim() : cleanTarget;
     });
-  }
-
-  // 4. Extract `-> Target` from note (e.g., `Git worktree -> core-engine` or `main · uses -> Target`)
-  if (note) {
-    const arrowInNote = note.match(/^(.*?)\s*->\s*(.+)$/);
-    if (arrowInNote) {
-      const prefixParts = arrowInNote[1].split('·').map((s) => s.trim()).filter(Boolean);
-      const linkLabel = prefixParts.length > 0 ? prefixParts[prefixParts.length - 1] : 'links to';
-      const target = arrowInNote[2].trim();
-      if (target) {
-        linkTargets.push({ target, label: linkLabel });
-      }
-    }
   }
 
   // 5. Extract `-> Target` directly from label if present
