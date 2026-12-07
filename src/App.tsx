@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   BookOpen,
   Brain,
   ChevronDown,
@@ -24,6 +25,7 @@ import { BrandLogo } from './components/BrandLogo';
 import { CommandPalette } from './components/CommandPalette';
 import { ExportModal } from './components/ExportModal';
 import { GraphCanvas } from './components/GraphCanvas';
+import { InsightsModal } from './components/InsightsModal';
 import { InspectorPanel } from './components/InspectorPanel';
 import { LeftSidebar } from './components/LeftSidebar';
 import { MapsManagerModal } from './components/MapsManagerModal';
@@ -81,6 +83,8 @@ export function App() {
 
   // Modals & Navigation triggers
   const [mapsModalOpen, setMapsModalOpen] = useState(false);
+  const [insightsOpen, setInsightsOpen] = useState(false);
+  const [highlightedPathIds, setHighlightedPathIds] = useState<string[] | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [syntaxOpen, setSyntaxOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -445,10 +449,12 @@ export function App() {
         setExportOpen(false);
         setRepoModalOpen(false);
         setMapsModalOpen(false);
+        setInsightsOpen(false);
+        setHighlightedPathIds(null);
         return;
       }
 
-      if (isEditing || searchOpen || syntaxOpen || exportOpen || repoModalOpen || mapsModalOpen) {
+      if (isEditing || searchOpen || syntaxOpen || exportOpen || repoModalOpen || mapsModalOpen || insightsOpen) {
         return;
       }
 
@@ -528,6 +534,7 @@ export function App() {
     handleRedo,
     handleRevealNode,
     handleUndo,
+    insightsOpen,
     mapsModalOpen,
     memoryDepthThreshold,
     memoryMode,
@@ -665,6 +672,16 @@ export function App() {
           >
             <FolderGit2 size={14} style={{ color: '#34d399' }} />
             <span>Repo AI</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setInsightsOpen(true)}
+            title="Graph topology insights, hubs & shortest path finder"
+            style={btnStyle(insightsOpen || Boolean(highlightedPathIds), '#a78bfa')}
+          >
+            <Activity size={13} style={{ color: '#a78bfa' }} />
+            <span>Insights</span>
           </button>
 
           {/* Undo / Redo */}
@@ -1001,6 +1018,47 @@ export function App() {
             </div>
           )}
 
+          {highlightedPathIds && (
+            <div
+              style={{
+                position: 'absolute',
+                top: breadcrumbs.length > 0 ? 54 : 12,
+                left: 14,
+                zIndex: 20,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 11px',
+                borderRadius: 10,
+                backgroundColor: theme.surfaceElevated,
+                border: '1px solid #a78bfa',
+                color: theme.textPrimary,
+                fontSize: 11.8,
+                boxShadow: '0 8px 24px rgba(0,0,0,0.28)',
+              }}
+            >
+              <Activity size={13} style={{ color: '#a78bfa' }} />
+              <span>
+                Path Spotlight ({highlightedPathIds.length} nodes)
+              </span>
+              <button
+                type="button"
+                onClick={() => setHighlightedPathIds(null)}
+                style={{
+                  border: '1px solid rgba(167, 139, 250, 0.45)',
+                  background: 'transparent',
+                  color: '#c4b5fd',
+                  borderRadius: 6,
+                  padding: '2px 7px',
+                  fontSize: 11,
+                  cursor: 'pointer',
+                }}
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           <GraphCanvas
             graph={graph}
             layout={layout}
@@ -1015,7 +1073,11 @@ export function App() {
             revealedIds={revealedIds}
             focusRequest={focusRequest}
             fitRequestNonce={fitNonce}
-            onSelectNode={setSelectedId}
+            customHighlightIds={highlightedPathIds}
+            onSelectNode={(id) => {
+              setSelectedId(id);
+              if (id === null) setHighlightedPathIds(null);
+            }}
             onToggleCollapse={toggleCollapse}
             onRevealNode={handleRevealNode}
             onQuickAddChild={(parentId) => {
@@ -1069,6 +1131,35 @@ export function App() {
       />
 
       <SyntaxModal theme={theme} isOpen={syntaxOpen} onClose={() => setSyntaxOpen(false)} />
+
+      <InsightsModal
+        theme={theme}
+        graph={graph}
+        isOpen={insightsOpen}
+        onClose={() => setInsightsOpen(false)}
+        onSelectAndFocus={(id) => {
+          setHighlightedPathIds(null);
+          selectAndFocus(id);
+        }}
+        onHighlightPath={(ids) => {
+          // Ensure all path nodes are expanded so the entire route is visible
+          setCollapsedIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) {
+              let curr = graph.nodes[id]?.parentId ?? null;
+              while (curr) {
+                next.delete(curr);
+                curr = graph.nodes[curr]?.parentId ?? null;
+              }
+            }
+            return next;
+          });
+          setHighlightedPathIds(ids);
+          if (ids[0]) {
+            setFocusRequest({ nodeId: ids[0], nonce: Date.now() });
+          }
+        }}
+      />
 
       <RepoAnalyzerModal
         theme={theme}

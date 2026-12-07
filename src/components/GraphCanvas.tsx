@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Compass,
+  Crop,
   Eye,
   FileCode2,
   FileText,
@@ -16,8 +17,10 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
+import { exportToSVG } from '../exporters/exporters';
 import { StudioTheme } from '../themes/palettes';
 import { GraphLayout, MapGraph, MapNode, PaletteColorKey } from '../types/graph';
+import { RegionRect, ScreenshotRegionSelector } from './ScreenshotRegionSelector';
 
 interface GraphCanvasProps {
   graph: MapGraph;
@@ -33,6 +36,7 @@ interface GraphCanvasProps {
   revealedIds: Set<string>;
   focusRequest: { nodeId: string; nonce: number } | null;
   fitRequestNonce: number;
+  customHighlightIds?: string[] | null;
   onSelectNode: (nodeId: string | null) => void;
   onToggleCollapse: (nodeId: string) => void;
   onRevealNode: (nodeId: string) => void;
@@ -90,6 +94,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   revealedIds,
   focusRequest,
   fitRequestNonce,
+  customHighlightIds,
   onSelectNode,
   onToggleCollapse,
   onRevealNode,
@@ -117,6 +122,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const isPanningRef = useRef(false);
   const [isPanningUI, setIsPanningUI] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [snipping, setSnipping] = useState(false);
   const panStart = useRef({ x: 0, y: 0, tx: 0, ty: 0, moved: false });
 
   const allPositioned = useMemo(() => Object.entries(layout.nodes), [layout.nodes]);
@@ -135,8 +141,11 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Compute spotlight set (selected or hovered node + ancestors + visible descendants + cross-links)
+  // Compute spotlight set (custom shortest path OR selected/hovered node + ancestors + subtree + cross-links)
   const highlightedSet = useMemo(() => {
+    if (customHighlightIds && customHighlightIds.length > 0) {
+      return new Set<string>(customHighlightIds);
+    }
     const anchor = selectedId ?? (spotlightActive && !isPanningUI ? hoveredId : null);
     if (!anchor || (!spotlightActive && !selectedId)) return null;
     if (!graph.nodes[anchor]) return null;
@@ -162,7 +171,46 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       if (link.targetId === anchor) set.add(link.sourceId);
     }
     return set;
-  }, [collapsedIds, graph.crossLinks, graph.nodes, hoveredId, isPanningUI, selectedId, spotlightActive]);
+  }, [collapsedIds, customHighlightIds, graph.crossLinks, graph.nodes, hoveredId, isPanningUI, selectedId, spotlightActive]);
+
+  const handleRegionCapture = useCallback(
+    (rect: RegionRect) => {
+      setSnipping(false);
+      const { x, y, scale } = liveTransform.current;
+      const wx = (rect.x - x) / scale;
+      const wy = (rect.y - y) / scale;
+      const ww = rect.width / scale;
+      const wh = rect.height / scale;
+
+      // Build cropped SVG from deterministic vector exporter
+      const fullSvg = exportToSVG(graph, layout, theme, { showCrossLinks, showMnemonics });
+      const croppedSvg = fullSvg
+        .replace(/viewBox="[^"]*"/, `viewBox="${wx} ${wy} ${ww} ${wh}"`)
+        .replace(/width="[^"]*"/, `width="${Math.ceil(rect.width * 2)}"`)
+        .replace(/height="[^"]*"/, `height="${Math.ceil(rect.height * 2)}"`);
+
+      const blob = new Blob([croppedSvg], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil(rect.width * 2);
+        canvas.height = Math.ceil(rect.height * 2);
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const pngUrl = canvas.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = `mapgraph-region-${Date.now()}.png`;
+          a.click();
+        }
+        URL.revokeObjectURL(url);
+      };
+      img.src = url;
+    },
+    [graph, layout, showCrossLinks, showMnemonics, theme]
+  );
 
   // Pre-build Path2D batches grouped by branch color once per layout change (renders 2000 edges in <1ms)
   const edgeBatches = useMemo(() => {
@@ -1036,7 +1084,43 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           <Maximize2 size={13} />
           <span>Fit</span>
         </button>
+        <div
+          style={{
+            width: 1,
+            height: 16,
+            backgroundColor: theme.surfaceBorder,
+            margin: '0 2px',
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => setSnipping(true)}
+          title="Snip a custom region as 2x PNG"
+          style={{
+            background: snipping ? 'rgba(56, 189, 248, 0.18)' : 'transparent',
+            border: 'none',
+            color: snipping ? '#38bdf8' : theme.textPrimary,
+            cursor: 'pointer',
+            padding: '4px 7px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            fontSize: 11.5,
+            fontWeight: 500,
+            borderRadius: 6,
+          }}
+        >
+          <Crop size={13} />
+          <span>Snip</span>
+        </button>
       </div>
+
+      {snipping && (
+        <ScreenshotRegionSelector
+          onSelect={handleRegionCapture}
+          onCancel={() => setSnipping(false)}
+        />
+      )}
 
       {/* Bottom-Right Canvas Minimap */}
       <div

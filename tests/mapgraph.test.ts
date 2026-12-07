@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { computeGraphInsights, findShortestGraphPath } from '../src/analyzer/graphInsights';
 import { analyzeRepoFiles } from '../src/analyzer/repoAnalyzer';
 import { WORKSPACE_TREE_TEMPLATE } from '../src/data/presets';
 import {
@@ -251,5 +252,29 @@ describe('Universal Deterministic Parser & Layout', () => {
     expect(Object.keys(mindmap.nodes).length).toBe(2011);
     expect(Object.keys(radial.nodes).length).toBe(2011);
     expect(elapsedMs).toBeLessThan(1500);
+  });
+
+  it('computes graph topology insights, hub centrality, cycle detection, and BFS shortest semantic path', () => {
+    const md = `# System
+## Pillar A !cyan
+- Service A -> Service B
+- Leaf A1
+## Pillar B !violet
+- Service B -> Service A
+- Leaf B1`;
+
+    const g = parseTextToGraph(md, 'markdown');
+    const insights = computeGraphInsights(g);
+    expect(insights.totalNodes).toBe(7);
+    expect(insights.leafCount).toBe(4);
+    expect(insights.hasCrossLinkCycle).toBe(true);
+    expect(insights.topHubs.length).toBeGreaterThan(0);
+    expect(insights.branchDistribution.length).toBe(2);
+
+    const svcA = Object.values(g.nodes).find((n) => n.label === 'Service A')!;
+    const svcB = Object.values(g.nodes).find((n) => n.label === 'Service B')!;
+    const shortest = findShortestGraphPath(g, svcA.id, svcB.id);
+    // Direct 1-hop bridge via cross-link -> instead of walking all the way up to Root!
+    expect(shortest).toEqual([svcA.id, svcB.id]);
   });
 });
