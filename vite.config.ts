@@ -314,6 +314,7 @@ function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | nu
 
   const queue: Array<{ dir: string; depth: number }> = [];
   for (const sb of [
+    path.dirname(cwd),
     path.dirname(path.dirname(cwd)),
     path.join(home, 'Desktop'),
     path.join(home, 'Documents'),
@@ -328,7 +329,7 @@ function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | nu
   }
   let checked = 0;
   let idx = 0;
-  while (idx < queue.length && checked < 600) {
+  while (idx < queue.length && checked < 1500) {
     const { dir, depth } = queue[idx++];
     if (depth >= 3) continue;
     try {
@@ -345,7 +346,7 @@ function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | nu
           if (candidateMatchesRoot(full, rootLower, verifyRels, false)) return full;
         }
         if (depth + 1 < 3) queue.push({ dir: full, depth: depth + 1 });
-        if (checked >= 600) break;
+        if (checked >= 1500) break;
       }
     } catch {
       // ignore permission errors
@@ -354,15 +355,36 @@ function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | nu
   return null;
 }
 
-function openWithApp(appId: string, target: string): string {
+function openWithApp(
+  appId: string,
+  target: string,
+  baseDir?: string,
+  forceFolder = false
+): string {
   const apps = new Map(detectInstalledApps().map((a) => [a.id, a]));
   const stat = fs.statSync(target);
-  const folder = stat.isDirectory() ? target : path.dirname(target);
+  const folder = stat.isDirectory()
+    ? target
+    : forceFolder && baseDir
+      ? baseDir
+      : path.dirname(target);
 
   if (appId === 'vscode' || appId === 'cursor' || appId === 'antigravity' || appId === 'pycharm') {
     const info = apps.get(appId);
     if (!info) throw new Error(`App '${appId}' not installed.`);
-    spawn(info.bin, [target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    let args: string[];
+    if (forceFolder || stat.isDirectory()) {
+      args = appId === 'pycharm' ? [folder] : ['--new-window', folder];
+    } else {
+      const workspaceDir = baseDir && fs.existsSync(baseDir) ? baseDir : path.dirname(target);
+      args = appId === 'pycharm' ? [target] : ['--new-window', workspaceDir, target];
+    }
+    spawn(info.bin, args, {
+      cwd: folder,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
     return info.name;
   }
   if (appId === 'obsidian') {
@@ -376,7 +398,7 @@ function openWithApp(appId: string, target: string): string {
   }
   if (appId === 'explorer') {
     if (process.platform === 'win32') {
-      const args = stat.isFile() ? [`/select,${target}`] : [target];
+      const args = stat.isFile() && !forceFolder ? [`/select,${target}`] : [folder];
       spawn('explorer.exe', args, { detached: true, stdio: 'ignore' }).unref();
     } else {
       spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [stat.isFile() && process.platform === 'darwin' ? '-R' : folder, target], { detached: true, stdio: 'ignore' }).unref();
@@ -385,7 +407,8 @@ function openWithApp(appId: string, target: string): string {
   }
   if (appId === 'terminal') {
     if (process.platform === 'win32') {
-      spawn('powershell.exe', ['-NoExit', '-Command', `Set-Location -LiteralPath '${folder}'`], {
+      spawn('cmd.exe', ['/c', 'start', 'MapGraph Terminal', 'powershell.exe', '-NoExit'], {
+        cwd: folder,
         detached: true,
         stdio: 'ignore',
       }).unref();
@@ -397,10 +420,11 @@ function openWithApp(appId: string, target: string): string {
     return 'Terminal';
   }
   if (appId === 'default') {
+    const openItem = forceFolder ? folder : target;
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '', target], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      spawn('cmd.exe', ['/c', 'start', '', openItem], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     } else {
-      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [target], { detached: true, stdio: 'ignore' }).unref();
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [openItem], { detached: true, stdio: 'ignore' }).unref();
     }
     return 'Default App';
   }
@@ -861,6 +885,7 @@ function localRepoPlugin(): Plugin {
               rootPath?: string;
               nodePath?: string[];
               label?: string;
+              openAsFolder?: boolean;
             };
             if (!payload.rootPath) {
               res.statusCode = 400;
@@ -868,12 +893,18 @@ function localRepoPlugin(): Plugin {
               res.end(JSON.stringify({ error: 'No Base Folder linked to this map yet.' }));
               return;
             }
-            const resolvedTarget = resolveNodeDiskPath(
-              payload.rootPath,
-              payload.nodePath ?? [],
-              payload.label ?? ''
+            const baseDir = path.resolve(payload.rootPath);
+            const openAsFolder = Boolean(payload.openAsFolder);
+            const resolvedTarget =
+              openAsFolder && (payload.nodePath ?? []).length <= 1
+                ? baseDir
+                : resolveNodeDiskPath(payload.rootPath, payload.nodePath ?? [], payload.label ?? '');
+            const appName = openWithApp(
+              payload.appId ?? 'default',
+              resolvedTarget,
+              baseDir,
+              openAsFolder
             );
-            const appName = openWithApp(payload.appId ?? 'default', resolvedTarget);
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json');
             res.end(JSON.stringify({ ok: true, opened: resolvedTarget, app: appName }));

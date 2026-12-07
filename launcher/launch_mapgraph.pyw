@@ -242,23 +242,47 @@ def resolve_node_disk_path(root_path: str, node_path: list[str], label: str) -> 
     if candidate.exists():
         return candidate
 
-    # Fallback: try just the leaf segment(s) in case label was parent/file disambiguated
+    # Expected non-synthetic segments from node_path so sibling repos (e.g. carryover vs Nasij) never cross-match
+    raw_parts = [p for p in node_path[1:] if p not in SYNTHETIC_LAYERS]
+    expected_segs: list[str] = []
+    for part in raw_parts[:-1]:
+        for seg in str(part).replace("\\", "/").split("/"):
+            seg = seg.strip().lower()
+            if seg and seg != ".":
+                expected_segs.append(seg)
+
     leaf_candidate = (base / label).resolve()
     try:
         leaf_candidate.relative_to(base)
-        if leaf_candidate.exists():
+        if leaf_candidate.exists() and (not expected_segs or any(s in str(leaf_candidate).lower() for s in expected_segs)):
             return leaf_candidate
     except ValueError:
         pass
 
-    # Search shallowly inside base for matching basename
     target_name = Path(label).name
+    best_match: Path | None = None
+    best_score = -1
     for dirpath, dirnames, filenames in os.walk(base):
         dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+        found_path: Path | None = None
         if target_name in filenames:
-            return Path(dirpath) / target_name
-        if target_name in dirnames:
-            return Path(dirpath) / target_name
+            found_path = Path(dirpath) / target_name
+        elif target_name in dirnames:
+            found_path = Path(dirpath) / target_name
+        if found_path:
+            rel_parts = {p.lower() for p in found_path.relative_to(base).parts[:-1]}
+            score = sum(1 for s in expected_segs if s in rel_parts)
+            # Reject cross-repo matches if node_path names a top folder missing from this candidate
+            if expected_segs and expected_segs[0] not in rel_parts and best_match is None:
+                continue
+            if score > best_score:
+                best_score = score
+                best_match = found_path
+                if score == len(expected_segs) and expected_segs:
+                    return best_match
+
+    if best_match is not None:
+        return best_match
 
     raise ValueError(f"Path not found under {base}: {candidate.relative_to(base)}")
 
@@ -343,8 +367,9 @@ def auto_detect_root(root_label: str, sample_paths: list[list[str]]) -> str | No
         if _candidate_matches(cand, root_lower, verify_rels, is_priority=True):
             return str(cand)
 
-    # Bounded BFS up to depth 3 inside user Desktop/Documents/workspace parents (max 600 dirs)
+    # Bounded BFS starting with sibling active projects dir so neighboring repos resolve first
     search_bases = [
+        ROOT_DIR.parent,
         ROOT_DIR.parent.parent,
         home / "Desktop",
         home / "Documents",
@@ -361,7 +386,7 @@ def auto_detect_root(root_label: str, sample_paths: list[list[str]]) -> str | No
 
     checked = 0
     idx = 0
-    while idx < len(queue) and checked < 600:
+    while idx < len(queue) and checked < 1500:
         cur, depth = queue[idx]
         idx += 1
         if depth >= 3:
@@ -382,27 +407,56 @@ def auto_detect_root(root_label: str, sample_paths: list[list[str]]) -> str | No
                             return str(cp)
                     if depth + 1 < 3:
                         queue.append((cp, depth + 1))
-                    if checked >= 600:
+                    if checked >= 1500:
                         break
         except OSError:
             continue
     return None
 
 
-def open_with_installed_app(app_id: str, target: Path) -> str:
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+def open_with_installed_app(
+    app_id: str,
+    target: Path,
+    base_dir: Path | None = None,
+    force_folder: bool = False,
+) -> str:
+    flags = (
+        getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        if os.name == "nt"
+        else 0
+    )
     apps = {a["id"]: a for a in detect_installed_apps()}
-    folder = target if target.is_dir() else target.parent
+    folder = target if target.is_dir() else (base_dir if force_folder and base_dir else target.parent)
 
     if app_id in ("vscode", "cursor", "antigravity", "pycharm"):
         info = apps.get(app_id)
         if not info:
             raise ValueError(f"Application '{app_id}' is not installed or not found.")
         exe = info["bin"]
-        if sys.platform == "darwin" and exe.endswith(".app"):
-            subprocess.Popen(["open", "-a", exe, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Always open as an IDE folder workspace; if a file was targeted, open project/parent folder + focus the file
+        if force_folder or target.is_dir():
+            open_target = folder
+            args = [exe, str(open_target)] if app_id == "pycharm" else [exe, "--new-window", str(open_target)]
         else:
-            subprocess.Popen([exe, str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=flags)
+            workspace_dir = base_dir if (base_dir and base_dir.is_dir()) else target.parent
+            args = (
+                [exe, str(target)]
+                if app_id == "pycharm"
+                else [exe, "--new-window", str(workspace_dir), str(target)]
+            )
+
+        if sys.platform == "darwin" and exe.endswith(".app"):
+            subprocess.Popen(["open", "-a", exe, str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            subprocess.Popen(
+                args,
+                cwd=str(folder),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+                close_fds=True,
+            )
         return info["name"]
 
     if app_id == "obsidian":
@@ -415,10 +469,8 @@ def open_with_installed_app(app_id: str, target: Path) -> str:
 
     if app_id == "explorer":
         if os.name == "nt":
-            if target.is_file():
-                subprocess.Popen(["explorer.exe", f"/select,{target}"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                subprocess.Popen(["explorer.exe", str(target)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            args = ["explorer.exe", f"/select,{target}"] if (target.is_file() and not force_folder) else ["explorer.exe", str(folder)]
+            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-R", str(target)])
         else:
@@ -427,14 +479,23 @@ def open_with_installed_app(app_id: str, target: Path) -> str:
 
     if app_id == "terminal":
         if os.name == "nt":
-            wt = shutil.which("wt")
-            if wt:
-                subprocess.Popen([wt, "-d", str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            else:
-                subprocess.Popen(
-                    ["powershell.exe", "-NoExit", "-Command", f"Set-Location -LiteralPath '{str(folder)}'"],
-                    creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
-                )
+            ps_exe = (
+                shutil.which("powershell.exe")
+                or shutil.which("pwsh.exe")
+                or r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+            )
+            term_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
+            )
+            subprocess.Popen(
+                [ps_exe, "-NoExit"],
+                cwd=str(folder),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=term_flags,
+                close_fds=True,
+            )
         elif sys.platform == "darwin":
             subprocess.Popen(["open", "-a", "Terminal", str(folder)])
         else:
@@ -442,12 +503,13 @@ def open_with_installed_app(app_id: str, target: Path) -> str:
         return "Terminal"
 
     if app_id == "default":
+        open_item = folder if force_folder else target
         if os.name == "nt":
-            os.startfile(str(target))  # type: ignore[attr-defined]
+            os.startfile(str(open_item))  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", str(target)])
+            subprocess.Popen(["open", str(open_item)])
         else:
-            subprocess.Popen(["xdg-open", str(target)])
+            subprocess.Popen(["xdg-open", str(open_item)])
         return "Default App"
 
     raise ValueError(f"Unsupported app id: {app_id}")
@@ -801,11 +863,22 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 root_path = data.get("rootPath", "")
                 node_path = data.get("nodePath", [])
                 label = data.get("label", "")
+                open_as_folder = bool(data.get("openAsFolder", False))
                 if not root_path:
                     self._send_json(400, {"error": "No Base Folder linked to this map yet."})
                     return
-                resolved_target = resolve_node_disk_path(root_path, node_path, label)
-                launched = open_with_installed_app(app_id, resolved_target)
+                base_dir = Path(root_path).expanduser().resolve()
+                resolved_target = (
+                    base_dir
+                    if open_as_folder and len(node_path) <= 1
+                    else resolve_node_disk_path(root_path, node_path, label)
+                )
+                launched = open_with_installed_app(
+                    app_id,
+                    resolved_target,
+                    base_dir=base_dir,
+                    force_folder=open_as_folder,
+                )
                 self._send_json(200, {"ok": True, "opened": str(resolved_target), "app": launched})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})

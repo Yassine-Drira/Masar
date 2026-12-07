@@ -279,7 +279,7 @@ export function App() {
   }, [activeMap.id, activeMap.rootPath, graph.nodes, graph.rootIds, handleAutoDetectBaseFolder, selectedId]);
 
   const handleOpenWith = useCallback(
-    async (appId: string, nodeId: string) => {
+    async (appId: string, nodeId: string, openAsFolder = false) => {
       const node = graph.nodes[nodeId];
       if (!node) return;
       if (!activeMap.rootPath) {
@@ -295,6 +295,7 @@ export function App() {
             rootPath: activeMap.rootPath,
             nodePath: node.path,
             label: node.label,
+            openAsFolder,
           }),
         });
         const data = (await resp.json()) as { ok?: boolean; app?: string; error?: string };
@@ -303,7 +304,15 @@ export function App() {
         }
         showToast(`Opened "${node.label}" in ${data.app}`);
       } catch (err) {
-        showToast(err instanceof Error ? err.message : 'Open failed', true);
+        const msg = err instanceof Error ? err.message : 'Open failed';
+        if (msg.toLowerCase().includes('failed to fetch')) {
+          showToast(
+            'Local launcher offline on 127.0.1.79:4179 — reopen MapGraph Studio shortcut to launch Terminal/IDE',
+            true
+          );
+        } else {
+          showToast(msg, true);
+        }
       }
     },
     [activeMap.rootPath, graph.nodes, showToast]
@@ -1600,6 +1609,37 @@ export function App() {
                   <div style={{ padding: '4px 8px 2px', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: theme.textMuted }}>
                     Open With
                   </div>
+                  {installedApps.some((a) => a.id === 'antigravity') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const n = graph.nodes[contextMenu.nodeId];
+                        const folderTargetId =
+                          n.kind === 'folder' || n.kind === 'root'
+                            ? contextMenu.nodeId
+                            : (n.parentId ?? graph.rootIds[0]);
+                        handleOpenWith('antigravity', folderTargetId, true);
+                        setContextMenu(null);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '5px 8px',
+                        borderRadius: 7,
+                        border: 'none',
+                        backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                        color: '#38bdf8',
+                        fontSize: 11.8,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <FolderOpen size={12} />
+                      <span>Open Folder in Antigravity IDE</span>
+                    </button>
+                  )}
                   {installedApps.map((app) => (
                     <button
                       key={app.id}

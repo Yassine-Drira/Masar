@@ -51,7 +51,7 @@ interface InspectorPanelProps {
   onSetBaseFolder: (folder: string) => void;
   onPickBaseFolder: () => void;
   onAutoDetectBaseFolder: () => void;
-  onOpenWith: (appId: string, nodeId: string) => void;
+  onOpenWith: (appId: string, nodeId: string, openAsFolder?: boolean) => void;
   onCreateOnDisk: (nodeId: string) => Promise<boolean>;
   onOpenFileEditor: (nodeId: string) => void;
   onScaffoldWorkspace: () => Promise<void>;
@@ -931,8 +931,91 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
             />
           ) : (
-            <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
-              Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+              <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
+                Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
+              </div>
+              {(() => {
+                const rootLbl = graph.nodes[graph.rootIds[0]]?.label.trim().toLowerCase() ?? '';
+                const linkedBase = baseFolder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() ?? '';
+                if (
+                  rootLbl &&
+                  linkedBase &&
+                  rootLbl !== linkedBase &&
+                  rootLbl !== 'empty map' &&
+                  !rootLbl.includes('workspace')
+                ) {
+                  return (
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        padding: '5px 7px',
+                        borderRadius: 6,
+                        backgroundColor: 'rgba(251, 191, 36, 0.14)',
+                        border: '1px solid rgba(251, 191, 36, 0.45)',
+                        color: '#fbbf24',
+                        fontSize: 10.5,
+                      }}
+                    >
+                      <span>Linked &ldquo;{linkedBase}&rdquo; != &ldquo;{rootLbl}&rdquo;</span>
+                      <button
+                        type="button"
+                        onClick={onAutoDetectBaseFolder}
+                        style={{
+                          border: 'none',
+                          borderRadius: 5,
+                          padding: '2px 7px',
+                          backgroundColor: '#fbbf24',
+                          color: '#1f1603',
+                          fontSize: 10,
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Fix Root
+                      </button>
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+              {installedApps.some((a) => a.id === 'antigravity') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetId =
+                      node.kind === 'folder' || node.kind === 'root'
+                        ? nodeId
+                        : (node.parentId ?? graph.rootIds[0]);
+                    onOpenWith('antigravity', targetId, true);
+                  }}
+                  title="Open this folder (or project root) directly in a new Antigravity IDE workspace window"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 6,
+                    padding: '6px 9px',
+                    borderRadius: 7,
+                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                    backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                    color: '#38bdf8',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <FolderOpen size={13} />
+                  <span>
+                    {node.kind === 'folder' || node.kind === 'root'
+                      ? `Open "${node.label}" in Antigravity IDE`
+                      : 'Open Project Folder in Antigravity IDE'}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 
