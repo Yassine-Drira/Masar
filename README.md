@@ -52,8 +52,8 @@ It runs completely locally—either in the browser, as a standalone desktop wind
 ### Run Locally
 
 ```bash
-git clone https://github.com/Yassine-Drira/MapGrapg.git
-cd MapGrapg
+git clone https://github.com/Yassine-Drira/MapGraph.git
+cd MapGraph
 npm install
 npm run dev
 ```
