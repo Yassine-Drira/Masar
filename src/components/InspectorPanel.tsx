@@ -24,7 +24,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { NodeEditPatch } from '../parser/graphSerializer';
+import { NodeEditPatch, sanitizeNodeLabel } from '../parser/graphSerializer';
 import { PALETTE_ORDER } from '../parser/universalParser';
 import { StudioTheme } from '../themes/palettes';
 import { InstalledApp, MapGraph, NodeKind, PaletteColorKey } from '../types/graph';
@@ -36,7 +36,7 @@ interface InspectorPanelProps {
   onClose: () => void;
   onSelectAndFocus: (nodeId: string) => void;
   onRevealSubtree: (nodeId: string) => void;
-  onAddChild: (parentId: string, label: string, kind: NodeKind) => void;
+  onAddChild: (parentId: string, label: string, kind: NodeKind, createOnDisk?: boolean) => void;
   onAddSibling: (siblingId: string, label: string, kind: NodeKind) => void;
   onUpdateNode: (nodeId: string, patch: NodeEditPatch) => void;
   onDeleteNode: (nodeId: string, keepChildren?: boolean) => void;
@@ -50,6 +50,15 @@ interface InspectorPanelProps {
   onPickBaseFolder: () => void;
   onOpenWith: (appId: string, nodeId: string) => void;
   onCreateOnDisk: (nodeId: string) => Promise<boolean>;
+  diskRefreshTick?: number;
+}
+
+function predictUniqueCandidate(existingLower: Set<string>, cleanLabel: string): string {
+  if (!cleanLabel) return '';
+  if (!existingLower.has(cleanLabel.toLowerCase())) return cleanLabel;
+  let n = 2;
+  while (existingLower.has(`${cleanLabel} ${n}`.toLowerCase())) n++;
+  return `${cleanLabel} ${n}`;
 }
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -73,6 +82,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onPickBaseFolder,
   onOpenWith,
   onCreateOnDisk,
+  diskRefreshTick = 0,
 }) => {
   const node = graph.nodes[nodeId];
   const [labelDraft, setLabelDraft] = useState('');
@@ -81,6 +91,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [newBadge, setNewBadge] = useState('');
   const [newChildLabel, setNewChildLabel] = useState('');
   const [newChildKind, setNewChildKind] = useState<'auto' | 'folder' | 'topic'>('auto');
+  const [alsoCreateOnDisk, setAlsoCreateOnDisk] = useState(false);
 
   // Searchable fast cross-link picker (avoids rendering 2000+ <option> elements)
   const [linkQuery, setLinkQuery] = useState('');
@@ -141,7 +152,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [baseFolder, node?.id, node?.label, node?.path]);
+  }, [baseFolder, diskRefreshTick, node?.id, node?.label, node?.path]);
+
+  // Sibling and child label lookup sets for instant live uniqueness checks
+  const siblingLabelsLower = useMemo(() => {
+    const ids = node?.parentId ? (graph.nodes[node.parentId]?.childrenIds ?? []) : graph.rootIds;
+    const set = new Set<string>();
+    for (const id of ids) {
+      if (id === nodeId) continue;
+      const lbl = graph.nodes[id]?.label.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (lbl) set.add(lbl);
+    }
+    return set;
+  }, [graph.nodes, graph.rootIds, node?.parentId, nodeId]);
+
+  const childLabelsLower = useMemo(() => {
+    const set = new Set<string>();
+    for (const cid of node?.childrenIds ?? []) {
+      const lbl = graph.nodes[cid]?.label.replace(/\s+/g, ' ').trim().toLowerCase();
+      if (lbl) set.add(lbl);
+    }
+    return set;
+  }, [graph.nodes, node?.childrenIds]);
 
   // Filtered cross-link candidates (capped at 25 for instant O(1) DOM cost)
   const linkCandidates = useMemo(() => {
@@ -188,15 +220,39 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const incomingLinks = graph.crossLinks.filter((l) => l.targetId === nodeId);
 
   const noteDirty = noteDraft.replace(/\s*\r?\n\s*/g, ' · ').trim() !== (node.note ?? '');
-  const labelDirty = labelDraft.trim() !== '' && labelDraft.trim() !== node.label;
+  const sanitizedTitleDraft = sanitizeNodeLabel(labelDraft);
+  const titleIsInvalid = labelDraft.trim().length > 0 && sanitizedTitleDraft.length === 0;
+  const titleDuplicate =
+    sanitizedTitleDraft.length > 0 &&
+    sanitizedTitleDraft.toLowerCase() !== node.label.replace(/\s+/g, ' ').trim().toLowerCase() &&
+    siblingLabelsLower.has(sanitizedTitleDraft.toLowerCase());
+  const predictedTitleUnique = titleDuplicate
+    ? predictUniqueCandidate(siblingLabelsLower, sanitizedTitleDraft)
+    : sanitizedTitleDraft;
+  const labelDirty = !titleIsInvalid && sanitizedTitleDraft !== '' && sanitizedTitleDraft !== node.label;
+
+  const quickRaw = newChildLabel.trim();
+  const quickSanitized = sanitizeNodeLabel(quickRaw);
+  const quickInvalid = quickRaw.length > 0 && quickSanitized.length === 0;
+  const quickHasBadDiskChars = Boolean(
+    alsoCreateOnDisk && baseFolder && /[<>:"|?*]/.test(quickSanitized)
+  );
+  const quickDuplicate = quickSanitized.length > 0 && childLabelsLower.has(quickSanitized.toLowerCase());
+  const predictedQuickUnique = quickDuplicate
+    ? predictUniqueCandidate(childLabelsLower, quickSanitized)
+    : quickSanitized;
 
   const copyPath = () => {
     navigator.clipboard?.writeText(fullPath).catch(() => {});
   };
 
   const commitLabel = () => {
-    const clean = labelDraft.trim();
-    if (clean && clean !== node.label) {
+    const clean = sanitizeNodeLabel(labelDraft);
+    if (!clean) {
+      setLabelDraft(node.label);
+      return;
+    }
+    if (clean !== node.label) {
       onUpdateNode(nodeId, { label: clean });
     } else {
       setLabelDraft(node.label);
@@ -212,12 +268,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const handleQuickAddSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const raw = newChildLabel.trim();
-    if (!raw) return;
-    const isExplicitFolder = raw.endsWith('/') || newChildKind === 'folder';
-    const clean = raw.replace(/\/+$/, '');
-    if (!clean) return;
-    onAddChild(nodeId, clean, isExplicitFolder ? 'folder' : 'topic');
+    if (!quickRaw || quickInvalid || quickHasBadDiskChars) return;
+    const isExplicitFolder = quickRaw.endsWith('/') || newChildKind === 'folder';
+    onAddChild(
+      nodeId,
+      quickSanitized,
+      isExplicitFolder ? 'folder' : 'topic',
+      Boolean(alsoCreateOnDisk && baseFolder)
+    );
     setNewChildLabel('');
   };
 
@@ -323,8 +381,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             }}
             style={{
               width: '100%',
-              background: labelDirty ? theme.surfaceElevated : 'transparent',
-              border: `1px solid ${labelDirty ? palette.border : 'transparent'}`,
+              background: labelDirty || titleIsInvalid ? theme.surfaceElevated : 'transparent',
+              border: `1px solid ${
+                titleIsInvalid
+                  ? '#fb7185'
+                  : titleDuplicate
+                    ? '#fbbf24'
+                    : labelDirty
+                      ? palette.border
+                      : 'transparent'
+              }`,
               borderRadius: 6,
               padding: '2px 5px',
               marginLeft: -5,
@@ -334,6 +400,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               outline: 'none',
             }}
           />
+          {titleIsInvalid && (
+            <div style={{ marginTop: 4, fontSize: 10.5, color: '#fb7185', fontWeight: 600 }}>
+              Reserved or empty name ('.' / '..' not allowed)
+            </div>
+          )}
+          {!titleIsInvalid && titleDuplicate && (
+            <div style={{ marginTop: 4, fontSize: 10.5, color: '#fbbf24', fontWeight: 600 }}>
+              Sibling already exists — will save as &ldquo;{predictedTitleUnique}&rdquo;
+            </div>
+          )}
         </div>
 
         <button
@@ -605,7 +681,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       {/* Body */}
       <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 14 }}>
-        {/* Quick Add Named Child (with Folder / Auto toggle) */}
+        {/* Quick Add Named Child (with Folder / Auto + Optional Disk Creation) */}
         <form onSubmit={handleQuickAddSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
           <div style={{ display: 'flex', gap: 5 }}>
             <input
@@ -616,7 +692,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   ? 'New folder name...'
                   : 'Add child (e.g. Auth/ or API.ts)'
               }
-              style={inputStyle}
+              style={{
+                ...inputStyle,
+                borderColor: quickInvalid || quickHasBadDiskChars
+                  ? '#fb7185'
+                  : quickDuplicate
+                    ? '#fbbf24'
+                    : theme.surfaceBorder,
+              }}
             />
             <button
               type="button"
@@ -637,6 +720,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </button>
             <button
               type="submit"
+              disabled={!quickRaw || quickInvalid || quickHasBadDiskChars}
               style={{
                 padding: '0 11px',
                 borderRadius: 7,
@@ -645,12 +729,49 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 color: '#090d16',
                 fontSize: 12,
                 fontWeight: 700,
-                cursor: 'pointer',
+                cursor: !quickRaw || quickInvalid || quickHasBadDiskChars ? 'not-allowed' : 'pointer',
+                opacity: !quickRaw || quickInvalid || quickHasBadDiskChars ? 0.45 : 1,
               }}
             >
               Add
             </button>
           </div>
+          {baseFolder && (
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 10.5,
+                color: alsoCreateOnDisk ? '#34d399' : theme.textMuted,
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={alsoCreateOnDisk}
+                onChange={(e) => setAlsoCreateOnDisk(e.target.checked)}
+                style={{ accentColor: '#10b981', cursor: 'pointer' }}
+              />
+              <span>Also create real folder/file on disk</span>
+            </label>
+          )}
+          {quickInvalid && (
+            <div style={{ fontSize: 10.5, color: '#fb7185', fontWeight: 600 }}>
+              Invalid name — &ldquo;.&rdquo; and &ldquo;..&rdquo; are not allowed
+            </div>
+          )}
+          {!quickInvalid && quickHasBadDiskChars && (
+            <div style={{ fontSize: 10.5, color: '#fb7185', fontWeight: 600 }}>
+              Windows disk paths forbid &lt; &gt; : &quot; | ? *
+            </div>
+          )}
+          {!quickInvalid && !quickHasBadDiskChars && quickDuplicate && (
+            <div style={{ fontSize: 10.5, color: '#fbbf24', fontWeight: 600 }}>
+              Already exists here — will add as &ldquo;{predictedQuickUnique}&rdquo;
+            </div>
+          )}
         </form>
 
         {/* Open With Installed Software / IDE + Real Disk Sync */}

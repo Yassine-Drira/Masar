@@ -193,13 +193,25 @@ function computeIntendedDiskPath(rootPath: string, nodePath: string[]): { base: 
   if (!fs.existsSync(base)) throw new Error(`Base folder not found: ${base}`);
   if (!nodePath || nodePath.length <= 1) return { base, target: base };
 
-  let relParts = nodePath.slice(1);
-  if (relParts.length > 0 && SYNTHETIC_LAYERS.has(relParts[0])) {
-    relParts = relParts.slice(1);
+  let rawParts = nodePath.slice(1);
+  if (rawParts.length > 0 && SYNTHETIC_LAYERS.has(rawParts[0])) {
+    rawParts = rawParts.slice(1);
   }
-  if (relParts.length === 0) return { base, target: base };
+  const cleanSegments: string[] = [];
+  for (const part of rawParts) {
+    for (const rawSeg of String(part).replace(/\\/g, '/').split('/')) {
+      const seg = rawSeg.trim();
+      if (!seg || seg === '.') continue;
+      if (seg === '..') throw new Error('Path escapes base folder');
+      if (process.platform === 'win32' && /[<>:"|?*]/.test(seg)) {
+        throw new Error(`Invalid Windows path character in '${seg}'`);
+      }
+      cleanSegments.push(seg);
+    }
+  }
+  if (cleanSegments.length === 0) return { base, target: base };
 
-  const target = path.resolve(base, ...relParts);
+  const target = path.resolve(base, ...cleanSegments);
   const relCheck = path.relative(base, target);
   if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
     throw new Error('Path escapes base folder');
@@ -287,24 +299,24 @@ function localRepoPlugin(): Plugin {
         req.on('data', (c) => (body += c));
         req.on('end', () => {
           try {
-            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[]; label?: string };
+            const p = JSON.parse(body || '{}') as { rootPath?: string; nodePath?: string[] };
             if (!p.rootPath) {
               res.statusCode = 200;
               res.setHeader('Content-Type', 'application/json');
               res.end(JSON.stringify({ exists: false, resolvedPath: '' }));
               return;
             }
-            try {
-              const found = resolveNodeDiskPath(p.rootPath, p.nodePath ?? [], p.label ?? '');
-              res.statusCode = 200;
-              res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ exists: true, resolvedPath: found, isDir: fs.statSync(found).isDirectory() }));
-            } catch {
-              const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
-              res.statusCode = 200;
-              res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ exists: false, resolvedPath: target, isDir: false }));
-            }
+            const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
+            const exists = fs.existsSync(target);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.end(
+              JSON.stringify({
+                exists,
+                resolvedPath: target,
+                isDir: exists ? fs.statSync(target).isDirectory() : false,
+              })
+            );
           } catch (err) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');

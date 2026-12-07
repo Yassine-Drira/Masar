@@ -196,16 +196,52 @@ export interface NodeEditPatch {
   removeCrossLinkId?: string;
 }
 
-function uniquifyChildLabel(copy: MapGraph, parent: MapNode, desired: string): string {
-  const base = desired.replace(/\s*\r?\n\s*/g, ' ').trim() || 'New Item';
+export function sanitizeNodeLabel(raw: string): string {
+  const clean = raw
+    .replace(/\s*\r?\n\s*/g, ' ')
+    .replace(/\s+(?:->|::|#)\s+/g, ' - ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[\\/]+$/g, '')
+    .trim();
+  if (!clean || clean === '.' || clean === '..') return '';
+  return clean;
+}
+
+function uniquifySiblingLabel(
+  copy: MapGraph,
+  parentId: string | null,
+  desired: string,
+  excludeId?: string,
+  style: 'number' | 'copy' = 'number',
+  fallback = 'New Item'
+): { label: string; adjusted: boolean } {
+  const siblings = parentId ? (copy.nodes[parentId]?.childrenIds ?? []) : copy.rootIds;
   const existing = new Set(
-    parent.childrenIds.map((cid) => copy.nodes[cid]?.label.toLowerCase()).filter(Boolean)
+    siblings
+      .filter((id) => id !== excludeId)
+      .map((id) => copy.nodes[id]?.label.replace(/\s+/g, ' ').trim().toLowerCase())
+      .filter((x): x is string => Boolean(x))
   );
-  if (!existing.has(base.toLowerCase())) return base;
+  const base = sanitizeNodeLabel(desired) || sanitizeNodeLabel(fallback) || 'New Item';
+
+  if (style === 'copy') {
+    const first = `${base} (Copy)`;
+    if (!existing.has(first.toLowerCase())) {
+      return { label: first, adjusted: true };
+    }
+    let n = 2;
+    while (existing.has(`${base} (Copy ${n})`.toLowerCase())) n++;
+    return { label: `${base} (Copy ${n})`, adjusted: true };
+  }
+
+  if (!existing.has(base.toLowerCase())) {
+    return { label: base, adjusted: false };
+  }
 
   let n = 2;
   while (existing.has(`${base} ${n}`.toLowerCase())) n++;
-  return `${base} ${n}`;
+  return { label: `${base} ${n}`, adjusted: true };
 }
 
 export function addChildNodeToText(
@@ -213,13 +249,22 @@ export function addChildNodeToText(
   parentId: string,
   label: string,
   kind: NodeKind = 'topic'
-): { text: string; newPath: string[] } {
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
   const copy = cloneGraph(graph);
   const parent = copy.nodes[parentId];
-  if (!parent) return { text: serializeGraphToText(copy), newPath: [] };
+  if (!parent) {
+    return { text: serializeGraphToText(copy), newPath: [], adjusted: false, finalLabel: '' };
+  }
 
-  const newId = `temp_new_${Date.now()}`;
-  const cleanLabel = uniquifyChildLabel(copy, parent, label || 'New Item');
+  const newId = `temp_new_${Date.now()}_${parent.childrenIds.length}`;
+  const { label: cleanLabel, adjusted } = uniquifySiblingLabel(
+    copy,
+    parentId,
+    label || 'New Item',
+    undefined,
+    'number',
+    'New Item'
+  );
   const newPath = [...parent.path, cleanLabel];
 
   copy.nodes[newId] = {
@@ -241,7 +286,7 @@ export function addChildNodeToText(
   };
   parent.childrenIds.push(newId);
 
-  return { text: serializeGraphToText(copy), newPath };
+  return { text: serializeGraphToText(copy), newPath, adjusted, finalLabel: cleanLabel };
 }
 
 export function addSiblingNodeToText(
@@ -249,17 +294,26 @@ export function addSiblingNodeToText(
   siblingId: string,
   label: string,
   kind: NodeKind = 'topic'
-): { text: string; newPath: string[] } {
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
   const node = graph.nodes[siblingId];
   if (!node || !node.parentId) {
     return addChildNodeToText(graph, graph.rootIds[0], label, kind);
   }
   const copy = cloneGraph(graph);
   const parent = copy.nodes[node.parentId];
-  if (!parent) return { text: serializeGraphToText(copy), newPath: [] };
+  if (!parent) {
+    return { text: serializeGraphToText(copy), newPath: [], adjusted: false, finalLabel: '' };
+  }
 
-  const newId = `temp_sib_${Date.now()}`;
-  const cleanLabel = uniquifyChildLabel(copy, parent, label || 'New Item');
+  const newId = `temp_sib_${Date.now()}_${parent.childrenIds.length}`;
+  const { label: cleanLabel, adjusted } = uniquifySiblingLabel(
+    copy,
+    parent.id,
+    label || 'New Item',
+    undefined,
+    'number',
+    'New Item'
+  );
   const newPath = [...parent.path, cleanLabel];
 
   copy.nodes[newId] = {
@@ -287,21 +341,25 @@ export function addSiblingNodeToText(
     parent.childrenIds.push(newId);
   }
 
-  return { text: serializeGraphToText(copy), newPath };
+  return { text: serializeGraphToText(copy), newPath, adjusted, finalLabel: cleanLabel };
 }
 
 export function updateNodeInText(
   graph: MapGraph,
   nodeId: string,
   patch: NodeEditPatch
-): { text: string; updatedPath: string[] } {
+): { text: string; updatedPath: string[]; adjusted: boolean; finalLabel: string } {
   const copy = cloneGraph(graph);
   const node = copy.nodes[nodeId];
-  if (!node) return { text: serializeGraphToText(copy), updatedPath: [] };
+  if (!node) {
+    return { text: serializeGraphToText(copy), updatedPath: [], adjusted: false, finalLabel: '' };
+  }
 
+  let adjusted = false;
   if (patch.label !== undefined) {
-    const clean = patch.label.replace(/\s*\r?\n\s*/g, ' ').trim().replace(/\/+$/, '');
-    if (clean) node.label = clean;
+    const res = uniquifySiblingLabel(copy, node.parentId, patch.label, nodeId, 'number', node.label);
+    node.label = res.label;
+    adjusted = res.adjusted;
   }
   if (patch.note !== undefined) {
     const singleLine = patch.note.replace(/\s*\r?\n\s*/g, ' · ').trim();
@@ -360,7 +418,7 @@ export function updateNodeInText(
   const parent = node.parentId ? copy.nodes[node.parentId] : null;
   const updatedPath = parent ? [...parent.path, node.label] : [node.label];
 
-  return { text: serializeGraphToText(copy), updatedPath };
+  return { text: serializeGraphToText(copy), updatedPath, adjusted, finalLabel: node.label };
 }
 
 export function deleteNodeFromText(
@@ -379,10 +437,24 @@ export function deleteNodeFromText(
   if (parent && target) {
     const idx = parent.childrenIds.indexOf(nodeId);
     if (keepChildren && target.childrenIds.length > 0) {
+      // Remove parent placeholder first so lifted children uniquify accurately against remaining siblings + each other
+      const liftedIds: string[] = [];
+      parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
       for (const cid of target.childrenIds) {
-        if (copy.nodes[cid]) copy.nodes[cid].parentId = parent.id;
+        const child = copy.nodes[cid];
+        if (child) {
+          const { label: safeLabel } = uniquifySiblingLabel(copy, parent.id, child.label, cid, 'number', child.label);
+          child.label = safeLabel;
+          child.parentId = parent.id;
+          parent.childrenIds.push(cid);
+          liftedIds.push(cid);
+        }
       }
-      parent.childrenIds.splice(idx, 1, ...target.childrenIds);
+      // Restore natural splice order at idx
+      const tailSet = new Set(liftedIds);
+      const withoutTail = parent.childrenIds.filter((id) => !tailSet.has(id));
+      withoutTail.splice(idx >= 0 ? idx : withoutTail.length, 0, ...liftedIds);
+      parent.childrenIds = withoutTail;
     } else {
       parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
     }
@@ -420,50 +492,62 @@ export function moveNodeOrderInText(
 export function promoteNodeInText(
   graph: MapGraph,
   nodeId: string
-): { text: string; newPath: string[] } {
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
   const node = graph.nodes[nodeId];
   if (!node || !node.parentId) {
-    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [], adjusted: false, finalLabel: node?.label ?? '' };
   }
   const copy = cloneGraph(graph);
   const parent = copy.nodes[node.parentId];
   if (!parent || !parent.parentId) {
-    return { text: serializeGraphToText(copy), newPath: node.path };
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
   }
   const grandParent = copy.nodes[parent.parentId];
-  if (!grandParent) return { text: serializeGraphToText(copy), newPath: node.path };
+  if (!grandParent) {
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
 
+  const { label: safeLabel, adjusted } = uniquifySiblingLabel(copy, grandParent.id, node.label, nodeId, 'number', node.label);
+  copy.nodes[nodeId].label = safeLabel;
   parent.childrenIds = parent.childrenIds.filter((id) => id !== nodeId);
   const pIdx = grandParent.childrenIds.indexOf(parent.id);
   grandParent.childrenIds.splice(pIdx + 1, 0, nodeId);
   copy.nodes[nodeId].parentId = grandParent.id;
 
-  return { text: serializeGraphToText(copy), newPath: [...grandParent.path, node.label] };
+  return { text: serializeGraphToText(copy), newPath: [...grandParent.path, safeLabel], adjusted, finalLabel: safeLabel };
 }
 
 export function demoteNodeInText(
   graph: MapGraph,
   nodeId: string
-): { text: string; newPath: string[] } {
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
   const node = graph.nodes[nodeId];
   if (!node || !node.parentId) {
-    return { text: serializeGraphToText(graph), newPath: node?.path ?? [] };
+    return { text: serializeGraphToText(graph), newPath: node?.path ?? [], adjusted: false, finalLabel: node?.label ?? '' };
   }
   const copy = cloneGraph(graph);
   const parent = copy.nodes[node.parentId];
-  if (!parent) return { text: serializeGraphToText(copy), newPath: node.path };
+  if (!parent) {
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
 
   const idx = parent.childrenIds.indexOf(nodeId);
-  if (idx <= 0) return { text: serializeGraphToText(copy), newPath: node.path };
+  if (idx <= 0) {
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
 
   const prevSib = copy.nodes[parent.childrenIds[idx - 1]];
-  if (!prevSib) return { text: serializeGraphToText(copy), newPath: node.path };
+  if (!prevSib) {
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
 
+  const { label: safeLabel, adjusted } = uniquifySiblingLabel(copy, prevSib.id, node.label, nodeId, 'number', node.label);
+  copy.nodes[nodeId].label = safeLabel;
   parent.childrenIds.splice(idx, 1);
   prevSib.childrenIds.push(nodeId);
   copy.nodes[nodeId].parentId = prevSib.id;
 
-  return { text: serializeGraphToText(copy), newPath: [...prevSib.path, node.label] };
+  return { text: serializeGraphToText(copy), newPath: [...prevSib.path, safeLabel], adjusted, finalLabel: safeLabel };
 }
 
 export function duplicateNodeInText(
@@ -478,6 +562,8 @@ export function duplicateNodeInText(
   const parent = copy.nodes[node.parentId];
   if (!parent) return { text: serializeGraphToText(copy), newPath: node.path };
 
+  const { label: uniqueCloneLabel } = uniquifySiblingLabel(copy, parent.id, node.label, undefined, 'copy', node.label);
+
   let counter = 0;
   const cloneSubtree = (
     srcId: string,
@@ -488,7 +574,7 @@ export function duplicateNodeInText(
     const src = copy.nodes[srcId];
     counter++;
     const clonedId = `dup_${Date.now()}_${counter}`;
-    const label = isRootClone ? `${src.label} (Copy)` : src.label;
+    const label = isRootClone ? uniqueCloneLabel : src.label;
     const nodePath = [...parentPath, label];
     const clonedChildren = src.childrenIds.map((cid) =>
       cloneSubtree(cid, clonedId, nodePath, false)

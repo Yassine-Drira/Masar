@@ -209,14 +209,26 @@ def compute_intended_disk_path(root_path: str, node_path: list[str]) -> tuple[Pa
     if not node_path or len(node_path) <= 1:
         return base, base
 
-    rel_parts = list(node_path[1:])
-    if rel_parts and rel_parts[0] in SYNTHETIC_LAYERS:
-        rel_parts = rel_parts[1:]
+    raw_parts = list(node_path[1:])
+    if raw_parts and raw_parts[0] in SYNTHETIC_LAYERS:
+        raw_parts = raw_parts[1:]
 
-    if not rel_parts:
+    clean_segments: list[str] = []
+    for part in raw_parts:
+        for seg in str(part).replace("\\", "/").split("/"):
+            seg = seg.strip()
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                raise ValueError("Path escapes base folder")
+            if os.name == "nt" and any(ch in seg for ch in '<>:"|?*'):
+                raise ValueError(f"Invalid Windows path character in '{seg}'")
+            clean_segments.append(seg)
+
+    if not clean_segments:
         return base, base
 
-    target = base.joinpath(*rel_parts).resolve()
+    target = base.joinpath(*clean_segments).resolve()
     # Prevent path traversal outside base folder
     target.relative_to(base)
     return base, target
@@ -385,16 +397,18 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 data = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
                 root_path = data.get("rootPath", "")
                 node_path = data.get("nodePath", [])
-                label = data.get("label", "")
                 if not root_path:
                     self._send_json(200, {"exists": False, "resolvedPath": ""})
                     return
-                try:
-                    found = resolve_node_disk_path(root_path, node_path, label)
-                    self._send_json(200, {"exists": True, "resolvedPath": str(found), "isDir": found.is_dir()})
-                except ValueError:
-                    _, intended = compute_intended_disk_path(root_path, node_path)
-                    self._send_json(200, {"exists": False, "resolvedPath": str(intended), "isDir": False})
+                _, intended = compute_intended_disk_path(root_path, node_path)
+                self._send_json(
+                    200,
+                    {
+                        "exists": intended.exists(),
+                        "resolvedPath": str(intended),
+                        "isDir": intended.is_dir() if intended.exists() else False,
+                    },
+                )
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

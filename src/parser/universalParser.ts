@@ -505,6 +505,7 @@ export function parseTextToGraph(
   // Stack holds ancestor node IDs indexed by normalized depth
   const stack: Array<{ id: string; depth: number }> = [];
   const idCounts = new Map<string, number>();
+  const siblingNamesByParent = new Map<string, Set<string>>();
 
   for (const item of parsedLines) {
     const rawNormalizedDepth = item.depth - minDepth;
@@ -527,6 +528,21 @@ export function parseTextToGraph(
     }
 
     const meta = extractMetadata(item.rawText, depth, item.isTask);
+    const parentBucketKey = parentNode ? parentNode.id : '__root__';
+    let siblingSet = siblingNamesByParent.get(parentBucketKey);
+    if (!siblingSet) {
+      siblingSet = new Set<string>();
+      siblingNamesByParent.set(parentBucketKey, siblingSet);
+    }
+    const normSiblingKey = meta.label.replace(/\s+/g, ' ').trim().toLowerCase();
+    if (normSiblingKey && siblingSet.has(normSiblingKey)) {
+      diagnostics.push({
+        line: item.lineNumber,
+        message: `Duplicate sibling "${meta.label}" in "${parentNode ? parentNode.label : 'Root'}"`,
+        severity: 'warning',
+      });
+    }
+    siblingSet.add(normSiblingKey);
     const path = parentNode ? [...parentNode.path, meta.label] : [meta.label];
     const pathKey = path.join('/');
     const baseId = `n_${fnv1aHash(pathKey)}_${slugify(meta.label)}`;

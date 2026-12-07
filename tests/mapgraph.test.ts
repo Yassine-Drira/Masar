@@ -18,6 +18,7 @@ import {
   duplicateNodeInText,
   moveNodeOrderInText,
   promoteNodeInText,
+  sanitizeNodeLabel,
   updateNodeInText,
 } from '../src/parser/graphSerializer';
 import { parseTextToGraph } from '../src/parser/universalParser';
@@ -333,5 +334,74 @@ describe('Universal Deterministic Parser & Layout', () => {
     const u2 = updateNodeInText(g, nf2.id, { addCrossLinkTargetId: tB });
     g = parseTextToGraph(u2.text, 'indented');
     expect(g.crossLinks.length).toBe(2);
+  });
+
+  it('prevents duplicate sibling names across rename, add, clone, promote, demote, and unwrap', () => {
+    // Sanitizer rejects reserved/empty names & normalizes trailing slashes / whitespace
+    expect(sanitizeNodeLabel('..')).toBe('');
+    expect(sanitizeNodeLabel('.')).toBe('');
+    expect(sanitizeNodeLabel('///')).toBe('');
+    expect(sanitizeNodeLabel('  test   parent/  ')).toBe('test parent');
+
+    let g = parseTextToGraph('Root/\n  test parent/\n    child/', 'indented');
+    const firstId = Object.values(g.nodes).find((n) => n.label === 'test parent')!.id;
+
+    // 1. Add child with trailing slash & case-insensitive match must uniquify
+    const addSlash = addChildNodeToText(g, g.rootIds[0], 'Test  Parent/', 'folder');
+    expect(addSlash.adjusted).toBe(true);
+    expect(addSlash.finalLabel).toBe('Test Parent 2');
+    g = parseTextToGraph(addSlash.text, 'indented');
+
+    // 2. Rename sibling to match existing brother must NOT create duplicate siblings
+    const sib2Id = Object.values(g.nodes).find((n) => n.label === 'Test Parent 2')!.id;
+    const ren = updateNodeInText(g, sib2Id, { label: 'test parent' });
+    expect(ren.adjusted).toBe(true);
+    expect(ren.finalLabel).toBe('test parent 2');
+    g = parseTextToGraph(ren.text, 'indented');
+    const rootChildLabels = g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label.toLowerCase());
+    expect(new Set(rootChildLabels).size).toBe(rootChildLabels.length);
+
+    // 3. Cloning twice produces (Copy) and (Copy 2), never two (Copy)
+    const dup1 = duplicateNodeInText(g, firstId);
+    g = parseTextToGraph(dup1.text, 'indented');
+    const firstAfter = Object.values(g.nodes).find((n) => n.label === 'test parent')!.id;
+    const dup2 = duplicateNodeInText(g, firstAfter);
+    g = parseTextToGraph(dup2.text, 'indented');
+    const labelsAfterClone = g.nodes[g.rootIds[0]].childrenIds.map((id) => g.nodes[id].label);
+    expect(labelsAfterClone).toContain('test parent (Copy)');
+    expect(labelsAfterClone).toContain('test parent (Copy 2)');
+
+    // 4. Promote child with same name as aunt/uncle must uniquify
+    let gPromo = parseTextToGraph('Root/\n  Alpha/\n    Shared/\n  Shared/', 'indented');
+    const nestedSharedId = Object.values(gPromo.nodes).find(
+      (n) => n.label === 'Shared' && n.depth === 2
+    )!.id;
+    const promo = promoteNodeInText(gPromo, nestedSharedId);
+    expect(promo.adjusted).toBe(true);
+    expect(promo.finalLabel).toBe('Shared 2');
+
+    // 5. Demote sibling into previous sibling that already has a matching child must uniquify
+    let gDemo = parseTextToGraph('Root/\n  Alpha/\n    Dup/\n  Dup/', 'indented');
+    const topDupId = Object.values(gDemo.nodes).find(
+      (n) => n.label === 'Dup' && n.depth === 1
+    )!.id;
+    const demo = demoteNodeInText(gDemo, topDupId);
+    expect(demo.adjusted).toBe(true);
+    expect(demo.finalLabel).toBe('Dup 2');
+
+    // 6. Unwrap parent whose children collide with grandparent's existing children must uniquify
+    const gUnwrap = parseTextToGraph('Root/\n  Box/\n    KeepMe/\n  KeepMe/', 'indented');
+    const boxId = Object.values(gUnwrap.nodes).find((n) => n.label === 'Box')!.id;
+    const unwrapped = deleteNodeFromText(gUnwrap, boxId, true);
+    const parsedUnwrap = parseTextToGraph(unwrapped.text, 'indented');
+    const rootChildren = parsedUnwrap.nodes[parsedUnwrap.rootIds[0]].childrenIds.map(
+      (id) => parsedUnwrap.nodes[id].label
+    );
+    expect(rootChildren).toContain('KeepMe');
+    expect(rootChildren).toContain('KeepMe 2');
+
+    // 7. Parser emits warning diagnostic if raw source text contains duplicate brothers
+    const rawDup = parseTextToGraph('Root/\n  test parent\n  test parent', 'indented');
+    expect(rawDup.diagnostics.some((d) => d.severity === 'warning' && d.message.includes('Duplicate sibling'))).toBe(true);
   });
 });

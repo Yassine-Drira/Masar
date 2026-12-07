@@ -110,6 +110,7 @@ export function App() {
   } | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
+  const [diskRefreshTick, setDiskRefreshTick] = useState(0);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -311,8 +312,18 @@ export function App() {
   );
 
   const handleAddChild = useCallback(
-    (parentId: string, label = 'New Item', kind: NodeKind = 'topic') => {
-      const { text: nextText, newPath } = addChildNodeToText(graph, parentId, label, kind);
+    async (
+      parentId: string,
+      label = 'New Item',
+      kind: NodeKind = 'topic',
+      createOnDisk = false
+    ) => {
+      const {
+        text: nextText,
+        newPath,
+        adjusted,
+        finalLabel,
+      } = addChildNodeToText(graph, parentId, label, kind);
       updateActiveMap({ text: nextText }, true);
       setCollapsedIds((prev) => {
         const next = new Set(prev);
@@ -321,28 +332,77 @@ export function App() {
       });
       const newId = findNodeByPath(nextText, newPath);
       if (newId) setSelectedId(newId);
+
+      if (createOnDisk && activeMap.rootPath && newPath.length > 0) {
+        try {
+          const resp = await fetch('/api/create-on-disk', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              rootPath: activeMap.rootPath,
+              nodePath: newPath,
+              kind,
+            }),
+          });
+          const data = (await resp.json()) as { ok?: boolean; created?: string; error?: string };
+          if (!resp.ok || !data.ok) {
+            showToast(data.error || 'Added to map, but could not create on disk', true);
+          } else {
+            setDiskRefreshTick((t) => t + 1);
+            showToast(
+              adjusted
+                ? `Added "${finalLabel}" (renamed to stay unique) & created on disk`
+                : `Created on disk: ${finalLabel}`
+            );
+          }
+          return;
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Disk creation failed', true);
+          return;
+        }
+      }
+
+      if (adjusted && finalLabel) {
+        showToast(`Sibling already exists — added as "${finalLabel}"`);
+      }
     },
-    [findNodeByPath, graph, updateActiveMap]
+    [activeMap.rootPath, findNodeByPath, graph, showToast, updateActiveMap]
   );
 
   const handleAddSibling = useCallback(
     (siblingId: string, label = 'New Item', kind: NodeKind = 'topic') => {
-      const { text: nextText, newPath } = addSiblingNodeToText(graph, siblingId, label, kind);
+      const {
+        text: nextText,
+        newPath,
+        adjusted,
+        finalLabel,
+      } = addSiblingNodeToText(graph, siblingId, label, kind);
       updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, newPath);
       if (newId) setSelectedId(newId);
+      if (adjusted && finalLabel) {
+        showToast(`Sibling already exists — added as "${finalLabel}"`);
+      }
     },
-    [findNodeByPath, graph, updateActiveMap]
+    [findNodeByPath, graph, showToast, updateActiveMap]
   );
 
   const handleUpdateNode = useCallback(
     (nodeId: string, patch: NodeEditPatch) => {
-      const { text: nextText, updatedPath } = updateNodeInText(graph, nodeId, patch);
+      const {
+        text: nextText,
+        updatedPath,
+        adjusted,
+        finalLabel,
+      } = updateNodeInText(graph, nodeId, patch);
       updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, updatedPath);
       if (newId) setSelectedId(newId);
+      if (adjusted && finalLabel) {
+        showToast(`Sibling name already used in folder — saved as "${finalLabel}"`);
+      }
     },
-    [findNodeByPath, graph, updateActiveMap]
+    [findNodeByPath, graph, showToast, updateActiveMap]
   );
 
   const handleDeleteNode = useCallback(
@@ -366,22 +426,28 @@ export function App() {
 
   const handlePromote = useCallback(
     (nodeId: string) => {
-      const { text: nextText, newPath } = promoteNodeInText(graph, nodeId);
+      const { text: nextText, newPath, adjusted, finalLabel } = promoteNodeInText(graph, nodeId);
       updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, newPath);
       if (newId) setSelectedId(newId);
+      if (adjusted && finalLabel) {
+        showToast(`Moved up & renamed to "${finalLabel}" to keep siblings unique`);
+      }
     },
-    [findNodeByPath, graph, updateActiveMap]
+    [findNodeByPath, graph, showToast, updateActiveMap]
   );
 
   const handleDemote = useCallback(
     (nodeId: string) => {
-      const { text: nextText, newPath } = demoteNodeInText(graph, nodeId);
+      const { text: nextText, newPath, adjusted, finalLabel } = demoteNodeInText(graph, nodeId);
       updateActiveMap({ text: nextText }, true);
       const newId = findNodeByPath(nextText, newPath);
       if (newId) setSelectedId(newId);
+      if (adjusted && finalLabel) {
+        showToast(`Nested & renamed to "${finalLabel}" to keep siblings unique`);
+      }
     },
-    [findNodeByPath, graph, updateActiveMap]
+    [findNodeByPath, graph, showToast, updateActiveMap]
   );
 
   const handleDuplicate = useCallback(
@@ -1538,6 +1604,7 @@ export function App() {
             onPickBaseFolder={handlePickBaseFolder}
             onOpenWith={handleOpenWith}
             onCreateOnDisk={handleCreateOnDisk}
+            diskRefreshTick={diskRefreshTick}
           />
         )}
       </div>
