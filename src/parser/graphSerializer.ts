@@ -289,6 +289,151 @@ export function addChildNodeToText(
   return { text: serializeGraphToText(copy), newPath, adjusted, finalLabel: cleanLabel };
 }
 
+export function addRootNodeToText(
+  graph: MapGraph,
+  label: string,
+  kind: NodeKind = 'topic'
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
+  const copy = cloneGraph(graph);
+  const newId = `temp_root_${Date.now()}_${copy.rootIds.length}`;
+  const { label: cleanLabel, adjusted } = uniquifySiblingLabel(
+    copy,
+    null,
+    label || 'New Node',
+    undefined,
+    'number',
+    'New Node'
+  );
+  const newPath = [cleanLabel];
+  const color = PALETTE_ORDER[copy.rootIds.length % PALETTE_ORDER.length];
+
+  copy.nodes[newId] = {
+    id: newId,
+    label: cleanLabel,
+    rawLabel: cleanLabel,
+    kind: kind === 'folder' ? 'folder' : kind === 'task' ? 'task' : 'root',
+    tags: [],
+    badges: [],
+    branchColor: color,
+    depth: 0,
+    order: copy.rootIds.length,
+    mnemonicIndex: String(copy.rootIds.length),
+    parentId: null,
+    childrenIds: [],
+    path: newPath,
+    lineNumber: 0,
+    checked: kind === 'task' ? false : undefined,
+  };
+  copy.rootIds.push(newId);
+
+  return { text: serializeGraphToText(copy), newPath, adjusted, finalLabel: cleanLabel };
+}
+
+export function attachNodeToParentInText(
+  graph: MapGraph,
+  nodeId: string,
+  targetParentId: string | null
+): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string; blockedReason?: string } {
+  const node = graph.nodes[nodeId];
+  if (!node) {
+    return { text: serializeGraphToText(graph), newPath: [], adjusted: false, finalLabel: '' };
+  }
+  if (nodeId === targetParentId) {
+    return {
+      text: serializeGraphToText(graph),
+      newPath: node.path,
+      adjusted: false,
+      finalLabel: node.label,
+      blockedReason: 'Cannot attach a node to itself.',
+    };
+  }
+  if (targetParentId === null && node.parentId === null) {
+    return {
+      text: serializeGraphToText(graph),
+      newPath: node.path,
+      adjusted: false,
+      finalLabel: node.label,
+    };
+  }
+  if (targetParentId && !graph.nodes[targetParentId]) {
+    return { text: serializeGraphToText(graph), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
+
+  // Prevent attaching an ancestor under its own descendant (would create a cycle)
+  if (targetParentId) {
+    let cursor: string | null = targetParentId;
+    while (cursor) {
+      if (cursor === nodeId) {
+        return {
+          text: serializeGraphToText(graph),
+          newPath: node.path,
+          adjusted: false,
+          finalLabel: node.label,
+          blockedReason: 'Cannot attach a parent folder inside its own descendant.',
+        };
+      }
+      cursor = graph.nodes[cursor]?.parentId ?? null;
+    }
+  }
+
+  const copy = cloneGraph(graph);
+  const moved = copy.nodes[nodeId];
+  if (!moved) {
+    return { text: serializeGraphToText(copy), newPath: node.path, adjusted: false, finalLabel: node.label };
+  }
+
+  // Detach from old parent or rootIds
+  if (moved.parentId && copy.nodes[moved.parentId]) {
+    copy.nodes[moved.parentId].childrenIds = copy.nodes[moved.parentId].childrenIds.filter(
+      (id) => id !== nodeId
+    );
+  } else {
+    if (copy.rootIds.length <= 1 && targetParentId !== null) {
+      return {
+        text: serializeGraphToText(copy),
+        newPath: node.path,
+        adjusted: false,
+        finalLabel: node.label,
+        blockedReason: 'Cannot attach the only remaining root inside its child tree.',
+      };
+    }
+    copy.rootIds = copy.rootIds.filter((id) => id !== nodeId);
+  }
+
+  const { label: safeLabel, adjusted } = uniquifySiblingLabel(
+    copy,
+    targetParentId,
+    moved.label,
+    nodeId,
+    'number',
+    moved.label
+  );
+  moved.label = safeLabel;
+  moved.parentId = targetParentId;
+
+  if (targetParentId === null) {
+    moved.depth = 0;
+    copy.rootIds.push(nodeId);
+    return {
+      text: serializeGraphToText(copy),
+      newPath: [safeLabel],
+      adjusted,
+      finalLabel: safeLabel,
+    };
+  }
+
+  const newParent = copy.nodes[targetParentId];
+  newParent.childrenIds.push(nodeId);
+  if (moved.kind === 'root') moved.kind = moved.childrenIds.length > 0 ? 'folder' : 'topic';
+
+  return {
+    text: serializeGraphToText(copy),
+    newPath: [...newParent.path, safeLabel],
+    adjusted,
+    finalLabel: safeLabel,
+  };
+}
+
 export function addSiblingNodeToText(
   graph: MapGraph,
   siblingId: string,
@@ -297,7 +442,7 @@ export function addSiblingNodeToText(
 ): { text: string; newPath: string[]; adjusted: boolean; finalLabel: string } {
   const node = graph.nodes[siblingId];
   if (!node || !node.parentId) {
-    return addChildNodeToText(graph, graph.rootIds[0], label, kind);
+    return addRootNodeToText(graph, label || 'New Node', kind);
   }
   const copy = cloneGraph(graph);
   const parent = copy.nodes[node.parentId];
@@ -427,10 +572,38 @@ export function deleteNodeFromText(
   keepChildren = false
 ): { text: string; fallbackSelectId: string | null } {
   const node = graph.nodes[nodeId];
-  if (!node || !node.parentId) {
+  if (!node) {
     return { text: serializeGraphToText(graph), fallbackSelectId: nodeId };
   }
   const copy = cloneGraph(graph);
+  if (!node.parentId) {
+    if (copy.rootIds.length <= 1) {
+      return { text: serializeGraphToText(graph), fallbackSelectId: nodeId };
+    }
+    const idx = copy.rootIds.indexOf(nodeId);
+    if (keepChildren && node.childrenIds.length > 0) {
+      const lifted: string[] = [];
+      copy.rootIds = copy.rootIds.filter((id) => id !== nodeId);
+      for (const cid of node.childrenIds) {
+        const child = copy.nodes[cid];
+        if (child) {
+          const { label: safeLabel } = uniquifySiblingLabel(copy, null, child.label, cid, 'number', child.label);
+          child.label = safeLabel;
+          child.parentId = null;
+          copy.rootIds.push(cid);
+          lifted.push(cid);
+        }
+      }
+      const tailSet = new Set(lifted);
+      const rest = copy.rootIds.filter((id) => !tailSet.has(id));
+      rest.splice(idx >= 0 ? idx : rest.length, 0, ...lifted);
+      copy.rootIds = rest;
+    } else {
+      copy.rootIds = copy.rootIds.filter((id) => id !== nodeId);
+    }
+    delete copy.nodes[nodeId];
+    return { text: serializeGraphToText(copy), fallbackSelectId: copy.rootIds[0] ?? null };
+  }
   const parent = copy.nodes[node.parentId];
   const target = copy.nodes[nodeId];
 

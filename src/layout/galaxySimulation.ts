@@ -64,10 +64,21 @@ export class GalaxyPhysicsEngine {
   private quadtreeDirty = true;
   private draggingId: string | null = null;
   private params: GalaxyForceParams = { ...DEFAULT_GALAXY_FORCES };
+  private spawnHints: Map<string, { x: number; y: number }>;
 
-  constructor(graph: MapGraph, collapsedIds: Set<string>, params?: Partial<GalaxyForceParams>) {
+  constructor(
+    graph: MapGraph,
+    collapsedIds: Set<string>,
+    params?: Partial<GalaxyForceParams>,
+    spawnHints?: Map<string, { x: number; y: number }>
+  ) {
+    this.spawnHints = spawnHints ?? new Map();
     if (params) this.params = { ...this.params, ...params };
     this.rebuild(graph, collapsedIds, true);
+  }
+
+  public setSpawnHint(pathKey: string, x: number, y: number): void {
+    this.spawnHints.set(pathKey, { x, y });
   }
 
   public rebuild(graph: MapGraph, collapsedIds: Set<string>, preservePositions = true): void {
@@ -144,8 +155,20 @@ export class GalaxyPhysicsEngine {
       const deg = degrees.get(id) ?? 0;
       const radius = node.depth === 0 ? 11 : Math.min(10.5, 4.2 + Math.log2(1 + deg) * 2.1);
       const prev = prevCoords.get(id);
+      const pathKey = node.path.join('/');
+      const hint = this.spawnHints.get(pathKey) ?? this.spawnHints.get(id);
+      if (hint) {
+        this.spawnHints.delete(pathKey);
+        this.spawnHints.delete(id);
+      }
+      const rootIdx = node.depth === 0 ? graph.rootIds.indexOf(id) : 0;
       const angle = idx * goldenAngle;
-      const r = node.depth === 0 ? 0 : 48 + node.depth * 62 + Math.sqrt(idx) * 26;
+      const r =
+        node.depth === 0
+          ? rootIdx <= 0
+            ? 0
+            : 145 + rootIdx * 48
+          : 48 + node.depth * 62 + Math.sqrt(idx) * 26;
 
       const simNode: GalaxySimNode = {
         id,
@@ -154,12 +177,12 @@ export class GalaxyPhysicsEngine {
         radius,
         depth: node.depth,
         colorKey: node.branchColor,
-        x: prev ? prev.x : Math.cos(angle) * r,
-        y: prev ? prev.y : Math.sin(angle) * r,
+        x: prev ? prev.x : hint ? hint.x : Math.cos(angle) * r,
+        y: prev ? prev.y : hint ? hint.y : Math.sin(angle) * r,
         vx: 0,
         vy: 0,
-        fx: prev?.fx ?? null,
-        fy: prev?.fy ?? null,
+        fx: prev?.fx ?? (hint && this.params.pinDragged ? hint.x : null),
+        fy: prev?.fy ?? (hint && this.params.pinDragged ? hint.y : null),
       };
       simNodes.push(simNode);
       byId.set(id, simNode);

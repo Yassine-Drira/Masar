@@ -568,7 +568,8 @@ export function parseTextToGraph(
     if (meta.colorOverride) {
       branchColor = meta.colorOverride;
     } else if (depth === 0) {
-      branchColor = 'cyan';
+      branchColor =
+        rootIds.length === 0 ? 'cyan' : PALETTE_ORDER[rootIds.length % PALETTE_ORDER.length];
     } else if (depth === 1) {
       branchColor = PALETTE_ORDER[order % PALETTE_ORDER.length];
     } else if (parentNode) {
@@ -612,49 +613,8 @@ export function parseTextToGraph(
     stack.push({ id, depth: rawNormalizedDepth });
   }
 
-  // If multiple top-level roots exist (e.g. Markdown with several # H1s), wrap in a deterministic virtual root
-  // only if there are > 1 roots, so layouts always have a single clear anchor!
-  let finalRootIds = rootIds;
-  if (rootIds.length > 1) {
-    const virtualId = `n_${fnv1aHash('virtual-root:' + rootIds.join(','))}_root`;
-    const virtualRoot: MapNode = {
-      id: virtualId,
-      label: 'Knowledge Map',
-      rawLabel: 'Knowledge Map',
-      kind: 'root',
-      tags: [],
-      badges: ['root'],
-      branchColor: 'cyan',
-      depth: 0,
-      order: 0,
-      mnemonicIndex: '0',
-      parentId: null,
-      childrenIds: [...rootIds],
-      path: ['Knowledge Map'],
-      lineNumber: 1,
-    };
-
-    // Shift depths and reassign top-level branch colors deterministically
-    const shiftSubtree = (nodeId: string, newDepth: number, branchColor: PaletteColorKey, idxPrefix: string) => {
-      const n = nodes[nodeId];
-      n.depth = newDepth;
-      n.mnemonicIndex = idxPrefix;
-      n.branchColor = n.colorOverride ?? branchColor;
-      n.path = ['Knowledge Map', ...n.path];
-      n.childrenIds.forEach((cid, i) => shiftSubtree(cid, newDepth + 1, n.branchColor, `${idxPrefix}.${i + 1}`));
-    };
-
-    rootIds.forEach((rid, idx) => {
-      nodes[rid].parentId = virtualId;
-      nodes[rid].order = idx;
-      const color = nodes[rid].colorOverride ?? PALETTE_ORDER[idx % PALETTE_ORDER.length];
-      shiftSubtree(rid, 1, color, String(idx + 1));
-    });
-
-    nodes[virtualId] = virtualRoot;
-    orderedNodeIds.unshift(virtualId);
-    finalRootIds = [virtualId];
-  }
+  // Allow multiple disconnected top-level roots natively across all 4 layouts
+  const finalRootIds = rootIds;
 
   // Resolve cross-links deterministically by exact label, case-insensitive label, or 2-segment path suffix (O(1) indexed)
   const labelIndex = new Map<string, string[]>();

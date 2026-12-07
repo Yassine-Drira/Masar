@@ -14,7 +14,9 @@ import { GalaxyPhysicsEngine } from '../src/layout/galaxySimulation';
 import { buildScaffoldEntries, buildStarterFileContent } from '../src/utils/fileScaffold';
 import {
   addChildNodeToText,
+  addRootNodeToText,
   addSiblingNodeToText,
+  attachNodeToParentInText,
   deleteNodeFromText,
   demoteNodeInText,
   duplicateNodeInText,
@@ -499,5 +501,52 @@ describe('Universal Deterministic Parser & Layout', () => {
     const entries = buildScaffoldEntries(g, { 'MyApp/src/auth.ts': 'export const custom = true;' });
     const authEntry = entries.find((e) => e.nodePath.join('/') === 'MyApp/src/auth.ts');
     expect(authEntry?.content).toBe('export const custom = true;');
+  });
+
+  it('supports independent disconnected roots, attach/detach, cycle guard, and multi-root layouts across all 4 modes', () => {
+    let g = parseTextToGraph('Goals\n  Mission globale', 'indented');
+
+    // Add independent root node + duplicate guard
+    const r2 = addRootNodeToText(g, 'Goals', 'topic');
+    expect(r2.adjusted).toBe(true);
+    expect(r2.finalLabel).toBe('Goals 2');
+    g = parseTextToGraph(r2.text, 'indented');
+
+    const r3 = addRootNodeToText(g, 'Health/', 'folder');
+    g = parseTextToGraph(r3.text, 'indented');
+    expect(g.rootIds.length).toBe(3);
+
+    // Every root & node must be rendered across all 4 layout modes without overlapping or missing roots
+    for (const mode of ['mindmap', 'hierarchy', 'radial', 'galaxy'] as const) {
+      const laidOut = computeGraphLayout(g, { mode });
+      expect(Object.keys(laidOut.nodes).length).toBe(g.stats.totalNodes);
+      for (const rid of g.rootIds) {
+        expect(laidOut.nodes[rid]).toBeDefined();
+      }
+    }
+
+    // Attach independent node Health under Mission globale
+    const healthId = g.rootIds.find((id) => g.nodes[id].label === 'Health')!;
+    const missionId = Object.values(g.nodes).find((n) => n.label === 'Mission globale')!.id;
+    const attached = attachNodeToParentInText(g, healthId, missionId);
+    g = parseTextToGraph(attached.text, 'indented');
+    expect(g.rootIds.length).toBe(2);
+    const attachedHealth = Object.values(g.nodes).find((n) => n.label === 'Health')!;
+    expect(attachedHealth.depth).toBe(2);
+
+    // Cycle prevention: cannot attach Mission globale inside its own child Health
+    const mId2 = Object.values(g.nodes).find((n) => n.label === 'Mission globale')!.id;
+    const cyc = attachNodeToParentInText(g, mId2, attachedHealth.id);
+    expect(cyc.blockedReason).toBeDefined();
+
+    // Detach Health back out to independent root
+    const detached = attachNodeToParentInText(g, attachedHealth.id, null);
+    g = parseTextToGraph(detached.text, 'indented');
+    expect(g.rootIds.length).toBe(3);
+
+    // Secondary root deletion works; last single root remains protected
+    const goals2Id = g.rootIds.find((id) => g.nodes[id].label === 'Goals 2')!;
+    g = parseTextToGraph(deleteNodeFromText(g, goals2Id).text, 'indented');
+    expect(g.rootIds.length).toBe(2);
   });
 });

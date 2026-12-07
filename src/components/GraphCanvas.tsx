@@ -50,6 +50,10 @@ interface GraphCanvasProps {
   onRevealNode: (nodeId: string) => void;
   onQuickAddChild: (parentId: string) => void;
   onNodeContextMenu?: (nodeId: string, clientX: number, clientY: number) => void;
+  onCanvasContextMenu?: (clientX: number, clientY: number, worldX: number, worldY: number) => void;
+  spawnPositionHint?: { pathKey: string; x: number; y: number; nonce: number } | null;
+  pendingWireSourceId?: string | null;
+  onClearPendingWire?: () => void;
   onConnectNodes?: (sourceId: string, targetId: string) => void;
   onOpenFileEditor?: (nodeId: string) => void;
 }
@@ -112,6 +116,10 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   onRevealNode,
   onQuickAddChild,
   onNodeContextMenu,
+  onCanvasContextMenu,
+  spawnPositionHint,
+  pendingWireSourceId,
+  onClearPendingWire,
   onConnectNodes,
   onOpenFileEditor,
 }) => {
@@ -637,6 +645,48 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     galaxyRafRef.current = requestAnimationFrame(stepFrame);
   }, [isGalaxy]);
 
+  const spawnHintMapRef = useRef(new Map<string, { x: number; y: number }>());
+  useEffect(() => {
+    if (spawnPositionHint) {
+      spawnHintMapRef.current.set(spawnPositionHint.pathKey, {
+        x: spawnPositionHint.x,
+        y: spawnPositionHint.y,
+      });
+      galaxyEngineRef.current?.setSpawnHint(
+        spawnPositionHint.pathKey,
+        spawnPositionHint.x,
+        spawnPositionHint.y
+      );
+    }
+  }, [spawnPositionHint]);
+
+  useEffect(() => {
+    if (!pendingWireSourceId) return;
+    let fromX = 0;
+    let fromY = 0;
+    if (isGalaxy && galaxyEngineRef.current) {
+      const sim = galaxyEngineRef.current.nodeById.get(pendingWireSourceId);
+      if (!sim) return;
+      fromX = sim.x;
+      fromY = sim.y;
+    } else {
+      const pos = layout.nodes[pendingWireSourceId];
+      if (!pos) return;
+      fromX = pos.x + pos.width / 2;
+      fromY = pos.y + pos.height / 2;
+    }
+    linkingRef.current = {
+      sourceId: pendingWireSourceId,
+      fromX,
+      fromY,
+      toX: fromX,
+      toY: fromY,
+      hoverTargetId: null,
+    };
+    setIsLinkingUI(true);
+    scheduleFrame();
+  }, [isGalaxy, layout.nodes, pendingWireSourceId, scheduleFrame]);
+
   useEffect(() => {
     if (!isGalaxy) {
       stopGalaxyLoop();
@@ -647,7 +697,12 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       return;
     }
     if (!galaxyEngineRef.current) {
-      galaxyEngineRef.current = new GalaxyPhysicsEngine(graph, collapsedIds, galaxyForces);
+      galaxyEngineRef.current = new GalaxyPhysicsEngine(
+        graph,
+        collapsedIds,
+        galaxyForces,
+        spawnHintMapRef.current
+      );
     } else {
       galaxyEngineRef.current.rebuild(graph, collapsedIds, true);
     }
@@ -878,8 +933,13 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   const finishPan = (e?: React.MouseEvent) => {
     if (linkingRef.current) {
       const { sourceId, hoverTargetId } = linkingRef.current;
+      if (pendingWireSourceId && !hoverTargetId) {
+        // Pending right-click wire stays active until user picks a target node (or cancels with Escape)
+        return;
+      }
       linkingRef.current = null;
       setIsLinkingUI(false);
+      onClearPendingWire?.();
       if (hoverTargetId && hoverTargetId !== sourceId) {
         onConnectNodes?.(sourceId, hoverTargetId);
       }
@@ -984,25 +1044,36 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
         }
       }}
       onContextMenu={(e) => {
-        if (!onNodeContextMenu) return;
+        if (linkingRef.current) {
+          e.preventDefault();
+          linkingRef.current = null;
+          setIsLinkingUI(false);
+          onClearPendingWire?.();
+          scheduleFrame();
+          return;
+        }
+        const { wx, wy } = clientToWorld(e.clientX, e.clientY);
         if (isGalaxy && galaxyEngineRef.current) {
-          const { wx, wy } = clientToWorld(e.clientX, e.clientY);
           const hit = galaxyEngineRef.current.findNodeAt(wx, wy, 14 / Math.max(0.25, liveTransform.current.scale));
-          if (hit) {
+          if (hit && onNodeContextMenu) {
             e.preventDefault();
             onSelectNode(hit.id);
             onNodeContextMenu(hit.id, e.clientX, e.clientY);
+            return;
           }
-          return;
         }
-        if (isLargeGraph && liveTransform.current.scale < 0.35) {
-          const { wx, wy } = clientToWorld(e.clientX, e.clientY);
+        if (!isGalaxy && isLargeGraph && liveTransform.current.scale < 0.35 && onNodeContextMenu) {
           const hit = findStaticNodeAt(wx, wy);
           if (hit) {
             e.preventDefault();
             onSelectNode(hit[0]);
             onNodeContextMenu(hit[0], e.clientX, e.clientY);
+            return;
           }
+        }
+        if (onCanvasContextMenu) {
+          e.preventDefault();
+          onCanvasContextMenu(e.clientX, e.clientY, wx, wy);
         }
       }}
       style={{

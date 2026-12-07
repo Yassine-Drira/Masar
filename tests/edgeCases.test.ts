@@ -126,11 +126,13 @@ describe('Unexpected Edge Cases & Stress Tests', () => {
 - DuplicateName :: in C`;
 
     const g = parseTextToGraph(md, 'auto');
-    expect(g.rootIds.length).toBe(1);
-    expect(g.nodes[g.rootIds[0]].label).toBe('Knowledge Map');
+    expect(g.rootIds.length).toBe(3);
+    expect(g.nodes[g.rootIds[0]].label).toBe('Root A');
     expect(g.crossLinks.length).toBe(3); // X->Y, Y->X, Self->Self
     expect(g.unresolvedLinks.length).toBe(1);
     assertZeroOverlapsAndFiniteBounds(g, 'radial');
+    assertZeroOverlapsAndFiniteBounds(g, 'mindmap');
+    assertZeroOverlapsAndFiniteBounds(g, 'hierarchy');
   });
 
   it('escapes XSS / HTML / XML / Mermaid payloads and clamps 400-char labels cleanly', () => {

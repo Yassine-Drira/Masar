@@ -50,12 +50,12 @@ function computeMindmapLayout(
   compact: boolean,
   showMnemonics: boolean
 ): GraphLayout {
-  const rootId = graph.rootIds[0];
   const nodes: Record<string, PositionedNode> = {};
   const edges: LayoutEdge[] = [];
 
   const vGap = compact ? 10 : 16;
   const hGap = compact ? 54 : 74;
+  const rootGap = compact ? 38 : 56;
 
   const sizes: Record<string, { width: number; height: number }> = {};
   const subtreeHeights: Record<string, number> = {};
@@ -81,7 +81,9 @@ function computeMindmapLayout(
     return total;
   }
 
-  measureSubtree(rootId);
+  for (const rid of graph.rootIds) {
+    if (graph.nodes[rid]) measureSubtree(rid);
+  }
 
   function placeNode(nodeId: string, x: number, topY: number): void {
     const node = graph.nodes[nodeId];
@@ -180,7 +182,12 @@ function computeMindmapLayout(
     }
   }
 
-  placeNode(rootId, 0, 0);
+  let cursorY = 0;
+  for (const rid of graph.rootIds) {
+    if (!graph.nodes[rid]) continue;
+    placeNode(rid, 0, cursorY);
+    cursorY += subtreeHeights[rid] + rootGap;
+  }
 
   return finalizeLayout('mindmap', graph, nodes, edges);
 }
@@ -191,12 +198,12 @@ function computeHierarchyLayout(
   compact: boolean,
   showMnemonics: boolean
 ): GraphLayout {
-  const rootId = graph.rootIds[0];
   const nodes: Record<string, PositionedNode> = {};
   const edges: LayoutEdge[] = [];
 
   const hGap = compact ? 16 : 24;
   const vGap = compact ? 64 : 84;
+  const rootGap = compact ? 52 : 76;
 
   const sizes: Record<string, { width: number; height: number }> = {};
   const subtreeWidths: Record<string, number> = {};
@@ -224,7 +231,9 @@ function computeHierarchyLayout(
     return total;
   }
 
-  measureSubtree(rootId);
+  for (const rid of graph.rootIds) {
+    if (graph.nodes[rid]) measureSubtree(rid);
+  }
 
   const depthY: Record<number, number> = { 0: 0 };
   let maxDepth = 0;
@@ -326,7 +335,12 @@ function computeHierarchyLayout(
     }
   }
 
-  placeNode(rootId, 0);
+  let cursorX = 0;
+  for (const rid of graph.rootIds) {
+    if (!graph.nodes[rid]) continue;
+    placeNode(rid, cursorX);
+    cursorX += subtreeWidths[rid] + rootGap;
+  }
 
   return finalizeLayout('hierarchy', graph, nodes, edges);
 }
@@ -351,199 +365,211 @@ function computeRadialLayout(
   compact: boolean,
   showMnemonics: boolean
 ): GraphLayout {
-  const rootId = graph.rootIds[0];
   const nodes: Record<string, PositionedNode> = {};
   const edges: LayoutEdge[] = [];
-
-  const sizes: Record<string, { width: number; height: number }> = {};
-  const leafCounts: Record<string, number> = {};
-  const depthCounts: Record<number, number> = {};
-
-  function measureSubtree(nodeId: string): number {
-    const node = graph.nodes[nodeId];
-    sizes[nodeId] = measureNode(node, compact, showMnemonics);
-    depthCounts[node.depth] = (depthCounts[node.depth] ?? 0) + 1;
-
-    const children = getVisibleChildren(node, collapsedIds);
-    if (children.length === 0) {
-      leafCounts[nodeId] = 1;
-      return 1;
-    }
-    let count = 0;
-    for (const cid of children) {
-      count += measureSubtree(cid);
-    }
-    leafCounts[nodeId] = Math.max(1, count);
-    return leafCounts[nodeId];
-  }
-
-  measureSubtree(rootId);
-
-  // Base radii per ring; collision-avoidance step below guarantees zero overlap even in narrow sectors
   const ringStep = compact ? 220 : 265;
-  const radii: Record<number, number> = { 0: 0 };
-  let maxDepth = 0;
-  for (const key of Object.keys(depthCounts)) {
-    const d = Number(key);
-    if (d > maxDepth) maxDepth = d;
-  }
-  for (let d = 1; d <= maxDepth; d++) {
-    const minCircumferenceRadius = ((depthCounts[d] ?? 1) * (compact ? 58 : 68)) / (2 * Math.PI);
-    radii[d] = Math.max(radii[d - 1] + ringStep, minCircumferenceRadius);
-  }
-
-  const rootDim = sizes[rootId];
-  nodes[rootId] = {
-    id: rootId,
-    x: -rootDim.width / 2,
-    y: -rootDim.height / 2,
-    width: rootDim.width,
-    height: rootDim.height,
-    angle: 0,
-    side: 'center',
-  };
-
-  // Assign deterministic angles using blended weights so small top-level branches keep generous angular room
-  interface RadialAssignment {
-    id: string;
-    parentId: string;
-    depth: number;
-    angle: number;
-  }
-
-  const assignments: RadialAssignment[] = [];
-  function assignAngles(nodeId: string, startAngle: number, endAngle: number): void {
-    const node = graph.nodes[nodeId];
-    const children = getVisibleChildren(node, collapsedIds);
-    if (children.length === 0) return;
-
-    const weights = children.map((cid) =>
-      node.depth === 0 ? Math.pow(leafCounts[cid], 0.65) + 2 : leafCounts[cid] + 0.5
-    );
-    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
-    let currentAngle = startAngle;
-
-    children.forEach((cid, idx) => {
-      const span = ((endAngle - startAngle) * weights[idx]) / totalWeight;
-      const midAngle = currentAngle + span / 2;
-      assignments.push({
-        id: cid,
-        parentId: nodeId,
-        depth: graph.nodes[cid].depth,
-        angle: midAngle,
-      });
-      assignAngles(cid, currentAngle, currentAngle + span);
-      currentAngle += span;
-    });
-  }
-
-  assignAngles(rootId, -Math.PI / 2, (3 * Math.PI) / 2);
-
-  // Place strictly in BFS depth order so parents settle before children, pushing outward along the ray on any collision
-  assignments.sort((a, b) => a.depth - b.depth);
-
-  // 2D Spatial Hash Grid for O(1) amortized bounding-box collision checks on large graphs (2000+ nodes)
   const padX = compact ? 12 : 16;
   const padY = compact ? 8 : 12;
   const cellSize = 180;
-  const grid = new Map<string, PositionedNode[]>();
 
-  const insertIntoGrid = (box: PositionedNode) => {
-    const minGx = Math.floor((box.x - padX) / cellSize);
-    const maxGx = Math.floor((box.x + box.width + padX) / cellSize);
-    const minGy = Math.floor((box.y - padY) / cellSize);
-    const maxGy = Math.floor((box.y + box.height + padY) / cellSize);
-    for (let gx = minGx; gx <= maxGx; gx++) {
-      for (let gy = minGy; gy <= maxGy; gy++) {
-        const key = `${gx},${gy}`;
-        let bucket = grid.get(key);
-        if (!bucket) {
-          bucket = [];
-          grid.set(key, bucket);
-        }
-        bucket.push(box);
+  let clusterOffsetX = 0;
+
+  for (let rIdx = 0; rIdx < graph.rootIds.length; rIdx++) {
+    const rootId = graph.rootIds[rIdx];
+    if (!graph.nodes[rootId]) continue;
+
+    const sizes: Record<string, { width: number; height: number }> = {};
+    const leafCounts: Record<string, number> = {};
+    const depthCounts: Record<number, number> = {};
+    const localNodes: Record<string, PositionedNode> = {};
+
+    function measureSubtree(nodeId: string): number {
+      const node = graph.nodes[nodeId];
+      sizes[nodeId] = measureNode(node, compact, showMnemonics);
+      depthCounts[node.depth] = (depthCounts[node.depth] ?? 0) + 1;
+
+      const children = getVisibleChildren(node, collapsedIds);
+      if (children.length === 0) {
+        leafCounts[nodeId] = 1;
+        return 1;
       }
-    }
-  };
-
-  const collidesInGrid = (candidate: PositionedNode): boolean => {
-    const minGx = Math.floor((candidate.x - padX) / cellSize);
-    const maxGx = Math.floor((candidate.x + candidate.width + padX) / cellSize);
-    const minGy = Math.floor((candidate.y - padY) / cellSize);
-    const maxGy = Math.floor((candidate.y + candidate.height + padY) / cellSize);
-    for (let gx = minGx; gx <= maxGx; gx++) {
-      for (let gy = minGy; gy <= maxGy; gy++) {
-        const bucket = grid.get(`${gx},${gy}`);
-        if (!bucket) continue;
-        for (let i = 0; i < bucket.length; i++) {
-          if (boxesOverlap(candidate, bucket[i], padX, padY)) return true;
-        }
+      let count = 0;
+      for (const cid of children) {
+        count += measureSubtree(cid);
       }
+      leafCounts[nodeId] = Math.max(1, count);
+      return leafCounts[nodeId];
     }
-    return false;
-  };
 
-  insertIntoGrid(nodes[rootId]);
-  const placedRadii: Record<string, number> = { [rootId]: 0 };
+    measureSubtree(rootId);
 
-  for (const item of assignments) {
-    const dim = sizes[item.id];
-    const parentR = placedRadii[item.parentId] ?? 0;
-    let r = Math.max(radii[item.depth] ?? item.depth * ringStep, parentR + (compact ? 175 : 215));
+    const radii: Record<number, number> = { 0: 0 };
+    let maxDepth = 0;
+    for (const key of Object.keys(depthCounts)) {
+      const d = Number(key);
+      if (d > maxDepth) maxDepth = d;
+    }
+    for (let d = 1; d <= maxDepth; d++) {
+      const minCircumferenceRadius = ((depthCounts[d] ?? 1) * (compact ? 58 : 68)) / (2 * Math.PI);
+      radii[d] = Math.max(radii[d - 1] + ringStep, minCircumferenceRadius);
+    }
 
-    const cosA = Math.cos(item.angle);
-    const sinA = Math.sin(item.angle);
-
-    let candidate: PositionedNode = {
-      id: item.id,
-      x: cosA * r - dim.width / 2,
-      y: sinA * r - dim.height / 2,
-      width: dim.width,
-      height: dim.height,
-      angle: item.angle,
-      side: cosA >= 0 ? 'right' : 'left',
+    const rootDim = sizes[rootId];
+    localNodes[rootId] = {
+      id: rootId,
+      x: -rootDim.width / 2,
+      y: -rootDim.height / 2,
+      width: rootDim.width,
+      height: rootDim.height,
+      angle: 0,
+      side: 'center',
     };
 
-    // Deterministically advance along ray until zero bounding-box overlap
-    let guard = 0;
-    while (guard < 2000 && collidesInGrid(candidate)) {
-      r += 24;
-      candidate = {
-        ...candidate,
-        x: cosA * r - dim.width / 2,
-        y: sinA * r - dim.height / 2,
-      };
-      guard++;
+    interface RadialAssignment {
+      id: string;
+      parentId: string;
+      depth: number;
+      angle: number;
     }
 
-    nodes[item.id] = candidate;
-    insertIntoGrid(candidate);
-    placedRadii[item.id] = r;
-  }
+    const assignments: RadialAssignment[] = [];
+    function assignAngles(nodeId: string, startAngle: number, endAngle: number): void {
+      const node = graph.nodes[nodeId];
+      const children = getVisibleChildren(node, collapsedIds);
+      if (children.length === 0) return;
 
-  // Create smooth curved radial edges after final positions are settled
-  for (const item of assignments) {
-    const parentPos = nodes[item.parentId];
-    const childPos = nodes[item.id];
-    const childNode = graph.nodes[item.id];
+      const weights = children.map((cid) =>
+        node.depth === 0 ? Math.pow(leafCounts[cid], 0.65) + 2 : leafCounts[cid] + 0.5
+      );
+      const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+      let currentAngle = startAngle;
 
-    const sx = parentPos.x + parentPos.width / 2;
-    const sy = parentPos.y + parentPos.height / 2;
-    const tx = childPos.x + childPos.width / 2;
-    const ty = childPos.y + childPos.height / 2;
-    const mx = (sx + tx) / 2;
-    const my = (sy + ty) / 2;
+      children.forEach((cid, idx) => {
+        const span = ((endAngle - startAngle) * weights[idx]) / totalWeight;
+        const midAngle = currentAngle + span / 2;
+        assignments.push({
+          id: cid,
+          parentId: nodeId,
+          depth: graph.nodes[cid].depth,
+          angle: midAngle,
+        });
+        assignAngles(cid, currentAngle, currentAngle + span);
+        currentAngle += span;
+      });
+    }
 
-    const ctrlX = mx * 0.88 + sx * 0.12;
-    const ctrlY = my * 0.88 + sy * 0.12;
+    assignAngles(rootId, -Math.PI / 2, (3 * Math.PI) / 2);
+    assignments.sort((a, b) => a.depth - b.depth);
 
-    edges.push({
-      id: `edge_${item.parentId}_${item.id}`,
-      sourceId: item.parentId,
-      targetId: item.id,
-      colorKey: childNode.branchColor,
-      pathD: `M ${sx} ${sy} Q ${ctrlX} ${ctrlY}, ${tx} ${ty}`,
-    });
+    const grid = new Map<string, PositionedNode[]>();
+    const insertIntoGrid = (box: PositionedNode) => {
+      const minGx = Math.floor((box.x - padX) / cellSize);
+      const maxGx = Math.floor((box.x + box.width + padX) / cellSize);
+      const minGy = Math.floor((box.y - padY) / cellSize);
+      const maxGy = Math.floor((box.y + box.height + padY) / cellSize);
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        for (let gy = minGy; gy <= maxGy; gy++) {
+          const key = `${gx},${gy}`;
+          let bucket = grid.get(key);
+          if (!bucket) {
+            bucket = [];
+            grid.set(key, bucket);
+          }
+          bucket.push(box);
+        }
+      }
+    };
+
+    const collidesInGrid = (candidate: PositionedNode): boolean => {
+      const minGx = Math.floor((candidate.x - padX) / cellSize);
+      const maxGx = Math.floor((candidate.x + candidate.width + padX) / cellSize);
+      const minGy = Math.floor((candidate.y - padY) / cellSize);
+      const maxGy = Math.floor((candidate.y + candidate.height + padY) / cellSize);
+      for (let gx = minGx; gx <= maxGx; gx++) {
+        for (let gy = minGy; gy <= maxGy; gy++) {
+          const bucket = grid.get(`${gx},${gy}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            if (boxesOverlap(candidate, bucket[i], padX, padY)) return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    insertIntoGrid(localNodes[rootId]);
+    const placedRadii: Record<string, number> = { [rootId]: 0 };
+
+    for (const item of assignments) {
+      const dim = sizes[item.id];
+      const parentR = placedRadii[item.parentId] ?? 0;
+      let r = Math.max(radii[item.depth] ?? item.depth * ringStep, parentR + (compact ? 175 : 215));
+      const cosA = Math.cos(item.angle);
+      const sinA = Math.sin(item.angle);
+
+      let candidate: PositionedNode = {
+        id: item.id,
+        x: cosA * r - dim.width / 2,
+        y: sinA * r - dim.height / 2,
+        width: dim.width,
+        height: dim.height,
+        angle: item.angle,
+        side: cosA >= 0 ? 'right' : 'left',
+      };
+
+      let guard = 0;
+      while (guard < 2000 && collidesInGrid(candidate)) {
+        r += 24;
+        candidate = {
+          ...candidate,
+          x: cosA * r - dim.width / 2,
+          y: sinA * r - dim.height / 2,
+        };
+        guard++;
+      }
+
+      localNodes[item.id] = candidate;
+      insertIntoGrid(candidate);
+      placedRadii[item.id] = r;
+    }
+
+    // Measure local cluster bounds to pack multiple disconnected radial trees cleanly side-by-side
+    let cMinX = Infinity;
+    let cMaxX = -Infinity;
+    for (const ln of Object.values(localNodes)) {
+      cMinX = Math.min(cMinX, ln.x);
+      cMaxX = Math.max(cMaxX, ln.x + ln.width);
+    }
+    const shiftX = rIdx === 0 ? 0 : clusterOffsetX - cMinX;
+
+    for (const [id, ln] of Object.entries(localNodes)) {
+      nodes[id] = { ...ln, x: ln.x + shiftX };
+    }
+    clusterOffsetX = (rIdx === 0 ? cMaxX : clusterOffsetX + (cMaxX - cMinX)) + (compact ? 90 : 130);
+
+    for (const item of assignments) {
+      const parentPos = nodes[item.parentId];
+      const childPos = nodes[item.id];
+      const childNode = graph.nodes[item.id];
+
+      const sx = parentPos.x + parentPos.width / 2;
+      const sy = parentPos.y + parentPos.height / 2;
+      const tx = childPos.x + childPos.width / 2;
+      const ty = childPos.y + childPos.height / 2;
+      const mx = (sx + tx) / 2;
+      const my = (sy + ty) / 2;
+
+      const ctrlX = mx * 0.88 + sx * 0.12;
+      const ctrlY = my * 0.88 + sy * 0.12;
+
+      edges.push({
+        id: `edge_${item.parentId}_${item.id}`,
+        sourceId: item.parentId,
+        targetId: item.id,
+        colorKey: childNode.branchColor,
+        pathD: `M ${sx} ${sy} Q ${ctrlX} ${ctrlY}, ${tx} ${ty}`,
+      });
+    }
   }
 
   return finalizeLayout('radial', graph, nodes, edges);

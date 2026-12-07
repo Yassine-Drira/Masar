@@ -42,7 +42,9 @@ import { SyntaxModal } from './components/SyntaxModal';
 import { computeGraphLayout } from './layout/deterministicLayout';
 import {
   addChildNodeToText,
+  addRootNodeToText,
   addSiblingNodeToText,
+  attachNodeToParentInText,
   deleteNodeFromText,
   demoteNodeInText,
   duplicateNodeInText,
@@ -113,7 +115,23 @@ export function App() {
     x: number;
     y: number;
     confirmDelete?: boolean;
+    attachFilter?: string;
+    showAttachPicker?: boolean;
   } | null>(null);
+  const [canvasMenu, setCanvasMenu] = useState<{
+    x: number;
+    y: number;
+    worldX: number;
+    worldY: number;
+    draftName: string;
+  } | null>(null);
+  const [spawnPositionHint, setSpawnPositionHint] = useState<{
+    pathKey: string;
+    x: number;
+    y: number;
+    nonce: number;
+  } | null>(null);
+  const [pendingWireSourceId, setPendingWireSourceId] = useState<string | null>(null);
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const [editingFileNodeId, setEditingFileNodeId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(null);
@@ -138,13 +156,16 @@ export function App() {
       .catch(() => {});
   }, []);
 
-  // Close context menu on outside click
+  // Close context menus on outside click
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !canvasMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setCanvasMenu(null);
+    };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
-  }, [contextMenu]);
+  }, [canvasMenu, contextMenu]);
 
   // Persist workspace library locally
   useEffect(() => {
@@ -505,6 +526,69 @@ export function App() {
     [activeMap.rootPath, findNodeByPath, graph, showToast, updateActiveMap]
   );
 
+  const handleAddRootNode = useCallback(
+    (label = 'New Node', kind: NodeKind = 'topic', worldPos?: { x: number; y: number }) => {
+      const {
+        text: nextText,
+        newPath,
+        adjusted,
+        finalLabel,
+      } = addRootNodeToText(graph, label, kind);
+      if (worldPos && newPath.length > 0) {
+        setSpawnPositionHint({
+          pathKey: newPath.join('/'),
+          x: worldPos.x,
+          y: worldPos.y,
+          nonce: Date.now(),
+        });
+      }
+      updateActiveMap({ text: nextText }, true);
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+      if (adjusted && finalLabel) {
+        showToast(`Independent node already exists — added as "${finalLabel}"`);
+      }
+    },
+    [findNodeByPath, graph, showToast, updateActiveMap]
+  );
+
+  const handleAttachToParent = useCallback(
+    (nodeId: string, targetParentId: string | null) => {
+      const {
+        text: nextText,
+        newPath,
+        adjusted,
+        finalLabel,
+        blockedReason,
+      } = attachNodeToParentInText(graph, nodeId, targetParentId);
+      if (blockedReason) {
+        showToast(blockedReason, true);
+        return;
+      }
+      updateActiveMap({ text: nextText }, true);
+      if (targetParentId) {
+        setCollapsedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetParentId);
+          return next;
+        });
+      }
+      const newId = findNodeByPath(nextText, newPath);
+      if (newId) setSelectedId(newId);
+      if (targetParentId === null) {
+        showToast(`Detached "${finalLabel}" as an independent node`);
+      } else {
+        const parentLbl = graph.nodes[targetParentId]?.label ?? 'parent';
+        showToast(
+          adjusted
+            ? `Attached & renamed to "${finalLabel}" under "${parentLbl}"`
+            : `Attached "${finalLabel}" under "${parentLbl}"`
+        );
+      }
+    },
+    [findNodeByPath, graph, showToast, updateActiveMap]
+  );
+
   const handleAddSibling = useCallback(
     (siblingId: string, label = 'New Item', kind: NodeKind = 'topic') => {
       const {
@@ -774,6 +858,8 @@ export function App() {
         setHighlightedPathIds(null);
         setPendingDeleteId(null);
         setContextMenu(null);
+        setCanvasMenu(null);
+        setPendingWireSourceId(null);
         return;
       }
 
@@ -813,10 +899,10 @@ export function App() {
       } else if (e.key === 'Tab') {
         e.preventDefault();
         handleAddChild(selectedId, 'New Item', curr.kind === 'folder' ? 'folder' : 'topic');
-      } else if (e.key === 'Enter' && curr.parentId) {
+      } else if (e.key === 'Enter') {
         e.preventDefault();
-        handleAddSibling(selectedId, 'New Sibling', curr.kind === 'file' ? 'topic' : curr.kind);
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && curr.parentId) {
+        handleAddSibling(selectedId, curr.parentId ? 'New Sibling' : 'New Node', curr.kind === 'file' ? 'topic' : curr.kind);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && (curr.parentId || graph.rootIds.length > 1)) {
         e.preventDefault();
         setPendingDeleteId(selectedId);
       } else if (e.key === ' ') {
@@ -1412,8 +1498,16 @@ export function App() {
               handleAddChild(parentId, 'New Item', parent?.kind === 'folder' ? 'folder' : 'topic');
             }}
             onNodeContextMenu={(nodeId, x, y) => {
+              setCanvasMenu(null);
               setContextMenu({ nodeId, x, y });
             }}
+            onCanvasContextMenu={(x, y, worldX, worldY) => {
+              setContextMenu(null);
+              setCanvasMenu({ x, y, worldX, worldY, draftName: '' });
+            }}
+            spawnPositionHint={spawnPositionHint}
+            pendingWireSourceId={pendingWireSourceId}
+            onClearPendingWire={() => setPendingWireSourceId(null)}
             onConnectNodes={(sourceId, targetId) => {
               handleUpdateNode(sourceId, { addCrossLinkTargetId: targetId });
               const srcLbl = graph.nodes[sourceId]?.label ?? 'Source';
@@ -1575,31 +1669,176 @@ export function App() {
                 <span>Add Child (Tab)</span>
               </button>
 
-              {graph.nodes[contextMenu.nodeId].parentId && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      handleDuplicate(contextMenu.nodeId);
-                      setContextMenu(null);
-                    }}
+              <button
+                type="button"
+                onClick={() => {
+                  const id = contextMenu.nodeId;
+                  setContextMenu(null);
+                  setPendingWireSourceId(id);
+                  showToast('Click any target node to attach link (Esc / Right-click cancels)');
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  color: '#a78bfa',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <Link2 size={12} />
+                <span>Wire / Connect Link To...</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setContextMenu((cm) =>
+                    cm ? { ...cm, showAttachPicker: !cm.showAttachPicker, attachFilter: '' } : null
+                  )
+                }
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  color: theme.textSecondary,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <GitFork size={12} />
+                <span>Attach Inside Node...</span>
+              </button>
+
+              {contextMenu.showAttachPicker && (
+                <div style={{ padding: '4px 6px', borderRadius: 7, backgroundColor: theme.surfaceElevated }}>
+                  <input
+                    autoFocus
+                    value={contextMenu.attachFilter ?? ''}
+                    onChange={(e) =>
+                      setContextMenu((cm) => (cm ? { ...cm, attachFilter: e.target.value } : null))
+                    }
+                    placeholder="Pick new parent..."
                     style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 7,
-                      padding: '5px 8px',
-                      borderRadius: 7,
-                      border: 'none',
-                      backgroundColor: 'transparent',
-                      color: theme.textSecondary,
-                      fontSize: 12,
-                      cursor: 'pointer',
-                      textAlign: 'left',
+                      width: '100%',
+                      padding: '4px 6px',
+                      borderRadius: 5,
+                      border: `1px solid ${theme.surfaceBorder}`,
+                      backgroundColor: theme.surfaceBg,
+                      color: theme.textPrimary,
+                      fontSize: 11,
+                      outline: 'none',
+                      marginBottom: 3,
                     }}
-                  >
-                    <CopyPlus size={12} />
-                    <span>Clone Subtree (Ctrl+D)</span>
-                  </button>
+                  />
+                  <div style={{ maxHeight: 120, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 1 }}>
+                    {graph.orderedNodeIds
+                      .filter((tid) => {
+                        if (tid === contextMenu.nodeId || tid === graph.nodes[contextMenu.nodeId]?.parentId) return false;
+                        let c: string | null = tid;
+                        while (c) {
+                          if (c === contextMenu.nodeId) return false;
+                          c = graph.nodes[c]?.parentId ?? null;
+                        }
+                        const q = (contextMenu.attachFilter ?? '').trim().toLowerCase();
+                        return !q || graph.nodes[tid]?.label.toLowerCase().includes(q);
+                      })
+                      .slice(0, 15)
+                      .map((tid) => (
+                        <button
+                          key={tid}
+                          type="button"
+                          onClick={() => {
+                            const id = contextMenu.nodeId;
+                            setContextMenu(null);
+                            handleAttachToParent(id, tid);
+                          }}
+                          style={{
+                            border: 'none',
+                            background: 'transparent',
+                            color: theme.textPrimary,
+                            fontSize: 11,
+                            padding: '3px 5px',
+                            borderRadius: 4,
+                            cursor: 'pointer',
+                            textAlign: 'left',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {graph.nodes[tid].label}
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              {graph.nodes[contextMenu.nodeId].parentId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = contextMenu.nodeId;
+                    setContextMenu(null);
+                    handleAttachToParent(id, null);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    padding: '5px 8px',
+                    borderRadius: 7,
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    color: '#fbbf24',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <Sparkles size={12} />
+                  <span>Detach (Make Independent)</span>
+                </button>
+              )}
+
+              {(graph.nodes[contextMenu.nodeId].parentId || graph.rootIds.length > 1) && (
+                <>
+                  {graph.nodes[contextMenu.nodeId].parentId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleDuplicate(contextMenu.nodeId);
+                        setContextMenu(null);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 7,
+                        padding: '5px 8px',
+                        borderRadius: 7,
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: theme.textSecondary,
+                        fontSize: 12,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <CopyPlus size={12} />
+                      <span>Clone Subtree (Ctrl+D)</span>
+                    </button>
+                  )}
                   {contextMenu.confirmDelete ? (
                     <div style={{ display: 'flex', gap: 4, padding: '4px 6px' }}>
                       <button
@@ -1666,6 +1905,134 @@ export function App() {
                   )}
                 </>
               )}
+            </div>
+          )}
+
+          {/* Empty-Canvas Right-Click Menu: Free Independent Node & Graph Creation */}
+          {canvasMenu && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'fixed',
+                left: Math.min(canvasMenu.x, window.innerWidth - 250),
+                top: Math.min(canvasMenu.y, window.innerHeight - 220),
+                width: 242,
+                zIndex: 120,
+                borderRadius: 11,
+                backgroundColor: theme.surfaceBg,
+                border: `1px solid ${theme.surfaceBorder}`,
+                boxShadow: '0 18px 42px rgba(0, 0, 0, 0.48)',
+                padding: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ padding: '3px 6px', fontSize: 10.5, fontWeight: 700, color: theme.textMuted, textTransform: 'uppercase' }}>
+                Free Canvas Actions
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = canvasMenu.draftName.trim();
+                  if (!clean) return;
+                  const isFolder = clean.endsWith('/');
+                  handleAddRootNode(clean, isFolder ? 'folder' : 'topic', {
+                    x: canvasMenu.worldX,
+                    y: canvasMenu.worldY,
+                  });
+                  setCanvasMenu(null);
+                }}
+                style={{ display: 'flex', gap: 4 }}
+              >
+                <input
+                  autoFocus
+                  value={canvasMenu.draftName}
+                  onChange={(e) =>
+                    setCanvasMenu((cm) => (cm ? { ...cm, draftName: e.target.value } : null))
+                  }
+                  placeholder="New independent node..."
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '5px 7px',
+                    borderRadius: 6,
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    backgroundColor: theme.surfaceElevated,
+                    color: theme.textPrimary,
+                    fontSize: 11.5,
+                    outline: 'none',
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    padding: '4px 9px',
+                    borderRadius: 6,
+                    border: 'none',
+                    backgroundColor: '#22d3ee',
+                    color: '#042f2e',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Add
+                </button>
+              </form>
+              <button
+                type="button"
+                onClick={() => {
+                  handleAddRootNode('New Node', 'topic', {
+                    x: canvasMenu.worldX,
+                    y: canvasMenu.worldY,
+                  });
+                  setCanvasMenu(null);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: 'none',
+                  backgroundColor: 'rgba(34, 211, 238, 0.1)',
+                  color: '#22d3ee',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <Sparkles size={12} />
+                <span>+ New Independent Node Here</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  handleAddRootNode('New Folder', 'folder', {
+                    x: canvasMenu.worldX,
+                    y: canvasMenu.worldY,
+                  });
+                  setCanvasMenu(null);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  color: theme.textSecondary,
+                  fontSize: 12,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <FolderOpen size={12} />
+                <span>+ New Independent Folder Here</span>
+              </button>
             </div>
           )}
 
@@ -1790,6 +2157,7 @@ export function App() {
             onCreateOnDisk={handleCreateOnDisk}
             onOpenFileEditor={(nodeId) => setEditingFileNodeId(nodeId)}
             onScaffoldWorkspace={handleScaffoldWorkspace}
+            onAttachToParent={handleAttachToParent}
             hasDraft={Boolean(
               selectedId &&
                 graph.nodes[selectedId] &&

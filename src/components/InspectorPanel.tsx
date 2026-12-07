@@ -55,6 +55,7 @@ interface InspectorPanelProps {
   onCreateOnDisk: (nodeId: string) => Promise<boolean>;
   onOpenFileEditor: (nodeId: string) => void;
   onScaffoldWorkspace: () => Promise<void>;
+  onAttachToParent: (nodeId: string, targetParentId: string | null) => void;
   hasDraft?: boolean;
   diskRefreshTick?: number;
 }
@@ -91,11 +92,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onCreateOnDisk,
   onOpenFileEditor,
   onScaffoldWorkspace,
+  onAttachToParent,
   hasDraft = false,
   diskRefreshTick = 0,
 }) => {
   const node = graph.nodes[nodeId];
   const [scaffoldingAll, setScaffoldingAll] = useState(false);
+  const [attachQuery, setAttachQuery] = useState('');
+  const [attachOpen, setAttachOpen] = useState(false);
   const [labelDraft, setLabelDraft] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [newTag, setNewTag] = useState('');
@@ -128,6 +132,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       setNewChildLabel('');
       setLinkQuery('');
       setLinkDropdownOpen(false);
+      setAttachQuery('');
+      setAttachOpen(false);
       setConfirmAction(null);
     }
   }, [nodeId, node?.label, node?.note]);
@@ -229,6 +235,30 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
   const outgoingLinks = graph.crossLinks.filter((l) => l.sourceId === nodeId);
   const incomingLinks = graph.crossLinks.filter((l) => l.targetId === nodeId);
+
+  const attachCandidates = useMemo(() => {
+    if (!attachOpen || !node) return [];
+    const descendants = new Set<string>([nodeId]);
+    const walk = (id: string) => {
+      for (const cid of graph.nodes[id]?.childrenIds ?? []) {
+        descendants.add(cid);
+        walk(cid);
+      }
+    };
+    walk(nodeId);
+    const q = attachQuery.trim().toLowerCase();
+    const out: Array<{ id: string; label: string; mnemonic: string }> = [];
+    for (const id of graph.orderedNodeIds) {
+      if (descendants.has(id) || id === node.parentId) continue;
+      const cand = graph.nodes[id];
+      if (!cand) continue;
+      if (!q || cand.label.toLowerCase().includes(q) || cand.mnemonicIndex.includes(q)) {
+        out.push({ id, label: cand.label, mnemonic: cand.mnemonicIndex });
+        if (out.length >= 25) break;
+      }
+    }
+    return out;
+  }, [attachOpen, attachQuery, graph.nodes, graph.orderedNodeIds, node, nodeId]);
 
   const noteDirty = noteDraft.replace(/\s*\r?\n\s*/g, ' · ').trim() !== (node.note ?? '');
   const sanitizedTitleDraft = sanitizeNodeLabel(labelDraft);
@@ -475,33 +505,33 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <span>Child (Tab)</span>
           </button>
 
-          {node.parentId && (
-            <button
-              type="button"
-              title="Add sibling node (Enter)"
-              onClick={() => onAddSibling(nodeId, 'New Sibling', node.kind === 'file' ? 'topic' : node.kind)}
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 4,
-                padding: '5px 8px',
-                borderRadius: 7,
-                border: `1px solid ${theme.surfaceBorder}`,
-                backgroundColor: theme.surfaceBg,
-                color: theme.textPrimary,
-                fontSize: 11.5,
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <Plus size={12} />
-              <span>Sibling</span>
-            </button>
-          )}
+          <button
+            type="button"
+            title={node.parentId ? 'Add sibling node (Enter)' : 'Add independent root node (Enter)'}
+            onClick={() =>
+              onAddSibling(nodeId, node.parentId ? 'New Sibling' : 'New Node', node.kind === 'file' ? 'topic' : node.kind)
+            }
+            style={{
+              flex: 1,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 4,
+              padding: '5px 8px',
+              borderRadius: 7,
+              border: `1px solid ${theme.surfaceBorder}`,
+              backgroundColor: theme.surfaceBg,
+              color: theme.textPrimary,
+              fontSize: 11.5,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            <Plus size={12} />
+            <span>{node.parentId ? 'Sibling' : 'Root'}</span>
+          </button>
 
-          {node.parentId && (
+          {(node.parentId || graph.rootIds.length > 1) && (
             <button
               type="button"
               title="Delete node (requires confirmation)"
@@ -1513,6 +1543,98 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               ))}
             </div>
           )}
+
+          {/* Attach / Detach Parent Hierarchy Freedom */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 10 }}>
+            <div style={{ position: 'relative', flex: 1 }}>
+              <input
+                value={attachQuery}
+                onFocus={() => setAttachOpen(true)}
+                onBlur={() => setTimeout(() => setAttachOpen(false), 140)}
+                onChange={(e) => {
+                  setAttachQuery(e.target.value);
+                  setAttachOpen(true);
+                }}
+                placeholder={
+                  node.parentId
+                    ? `Parent: ${parent?.label ?? 'Root'} (re-attach...)`
+                    : 'Independent node (attach under...)'
+                }
+                style={{ ...inputStyle, fontSize: 11, padding: '5px 8px' }}
+              />
+              {attachOpen && attachCandidates.length > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    right: 0,
+                    top: '105%',
+                    zIndex: 36,
+                    maxHeight: 165,
+                    overflowY: 'auto',
+                    borderRadius: 8,
+                    backgroundColor: theme.surfaceBg,
+                    border: `1px solid ${theme.surfaceBorder}`,
+                    boxShadow: '0 12px 28px rgba(0,0,0,0.45)',
+                    padding: 4,
+                  }}
+                >
+                  {attachCandidates.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        onAttachToParent(nodeId, c.id);
+                        setAttachQuery('');
+                        setAttachOpen(false);
+                      }}
+                      style={{
+                        width: '100%',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 6,
+                        padding: '5px 8px',
+                        borderRadius: 6,
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: theme.textPrimary,
+                        fontSize: 11.5,
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {c.label}
+                      </span>
+                      <span style={{ fontSize: 10, color: theme.textMuted }}>#{c.mnemonic}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {node.parentId && (
+              <button
+                type="button"
+                onClick={() => onAttachToParent(nodeId, null)}
+                title="Detach from parent to become an independent top-level node"
+                style={{
+                  padding: '5px 8px',
+                  borderRadius: 7,
+                  border: `1px solid ${theme.surfaceBorder}`,
+                  backgroundColor: theme.surfaceElevated,
+                  color: '#fbbf24',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                Detach
+              </button>
+            )}
+          </div>
 
           {(outgoingLinks.length > 0 || incomingLinks.length > 0) && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
