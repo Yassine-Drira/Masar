@@ -14,58 +14,55 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({ size = 30 }) => (
     style={{ display: 'block', flexShrink: 0 }}
   >
     <defs>
-      <radialGradient id="mgBg" cx="32%" cy="24%" r="85%">
-        <stop offset="0%" stopColor="#17233b" />
-        <stop offset="55%" stopColor="#0c1220" />
-        <stop offset="100%" stopColor="#060911" />
+      <clipPath id="mgTileClip">
+        <rect x="10" y="10" width="492" height="492" rx="112" />
+      </clipPath>
+      <linearGradient id="mgSpec" x1="90" y1="140" x2="422" y2="375" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#FFC640" />
+        <stop offset="28%" stopColor="#34D399" />
+        <stop offset="52%" stopColor="#FF6E52" />
+        <stop offset="76%" stopColor="#38BDF8" />
+        <stop offset="100%" stopColor="#4285F4" />
+      </linearGradient>
+      <radialGradient id="mgWarmPeak" cx="68%" cy="28%" r="48%">
+        <stop offset="0%" stopColor="#FF6E52" stopOpacity="0.92" />
+        <stop offset="55%" stopColor="#FF6E52" stopOpacity="0" />
       </radialGradient>
-      <linearGradient id="mgRim" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.65" />
-        <stop offset="50%" stopColor="#8b5cf6" stopOpacity="0.35" />
-        <stop offset="100%" stopColor="#34d399" stopOpacity="0.55" />
-      </linearGradient>
-      <linearGradient id="mgTop" x1="120" y1="256" x2="380" y2="132" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#22d3ee" />
-        <stop offset="100%" stopColor="#a78bfa" />
-      </linearGradient>
-      <linearGradient id="mgMid" x1="120" y1="256" x2="394" y2="256" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#22d3ee" />
-        <stop offset="100%" stopColor="#34d399" />
-      </linearGradient>
-      <linearGradient id="mgBot" x1="120" y1="256" x2="380" y2="380" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#22d3ee" />
-        <stop offset="55%" stopColor="#fb7185" />
-        <stop offset="100%" stopColor="#fbbf24" />
-      </linearGradient>
+      <radialGradient id="mgBlueWing" cx="50%" cy="85%" r="65%">
+        <stop offset="0%" stopColor="#3B82F6" stopOpacity="0.95" />
+        <stop offset="65%" stopColor="#3B82F6" stopOpacity="0" />
+      </radialGradient>
+      <mask id="mgWaveMask">
+        <path
+          d="M 98 370 C 132 326, 140 146, 186 146 C 224 146, 228 250, 256 250 C 284 250, 288 146, 326 146 C 372 146, 380 326, 414 370"
+          stroke="#FFFFFF"
+          strokeWidth="62"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </mask>
     </defs>
 
-    <rect x="20" y="20" width="472" height="472" rx="112" fill="url(#mgBg)" />
-    <rect x="20" y="20" width="472" height="472" rx="112" stroke="url(#mgRim)" strokeWidth="8" />
+    <g clipPath="url(#mgTileClip)">
+      <rect x="10" y="10" width="492" height="492" fill="#12141A" />
+      <g stroke="#FFFFFF" strokeOpacity="0.065" strokeWidth="3">
+        <line x1="102" y1="10" x2="102" y2="502" />
+        <line x1="205" y1="10" x2="205" y2="502" />
+        <line x1="307" y1="10" x2="307" y2="502" />
+        <line x1="410" y1="10" x2="410" y2="502" />
+        <line x1="10" y1="102" x2="502" y2="102" />
+        <line x1="10" y1="205" x2="502" y2="205" />
+        <line x1="10" y1="307" x2="502" y2="307" />
+        <line x1="10" y1="410" x2="502" y2="410" />
+      </g>
+    </g>
+    <rect x="10" y="10" width="492" height="492" rx="112" stroke="#FFFFFF" strokeOpacity="0.09" strokeWidth="6" />
 
-    <path
-      d="M 374 136 C 424 196, 424 316, 374 376"
-      stroke="#e2e8f0"
-      strokeOpacity="0.32"
-      strokeWidth="6"
-      strokeDasharray="10 10"
-      strokeLinecap="round"
-    />
-
-    <path d="M 136 256 C 228 256, 232 136, 362 136" stroke="url(#mgTop)" strokeWidth="20" strokeLinecap="round" />
-    <path d="M 136 256 L 376 256" stroke="url(#mgMid)" strokeWidth="20" strokeLinecap="round" />
-    <path d="M 136 256 C 228 256, 232 376, 362 376" stroke="url(#mgBot)" strokeWidth="20" strokeLinecap="round" />
-
-    <circle cx="132" cy="256" r="46" fill="#082f49" stroke="#22d3ee" strokeWidth="12" />
-    <circle cx="132" cy="256" r="20" fill="#cffafe" />
-
-    <circle cx="368" cy="136" r="36" fill="#2e1065" stroke="#a78bfa" strokeWidth="10" />
-    <circle cx="368" cy="136" r="14" fill="#ede9fe" />
-
-    <circle cx="384" cy="256" r="34" fill="#022c22" stroke="#34d399" strokeWidth="10" />
-    <circle cx="384" cy="256" r="13" fill="#d1fae5" />
-
-    <circle cx="368" cy="376" r="36" fill="#451a03" stroke="#fbbf24" strokeWidth="10" />
-    <circle cx="368" cy="376" r="14" fill="#fef3c7" />
+    <g mask="url(#mgWaveMask)">
+      <rect x="0" y="0" width="512" height="512" fill="url(#mgSpec)" />
+      <rect x="0" y="0" width="512" height="512" fill="url(#mgWarmPeak)" />
+      <rect x="0" y="0" width="512" height="512" fill="url(#mgBlueWing)" />
+    </g>
   </svg>
 );
 
