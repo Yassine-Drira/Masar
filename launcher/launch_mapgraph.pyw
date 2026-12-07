@@ -1,4 +1,9 @@
-"""Fast desktop launcher and local repo-scanner server for MapGraph Studio."""
+"""Silent Desktop Fast-Launcher and local repo-scanner server for MapGraph Studio.
+
+1. Checks if the local MapGraph server is healthy on 127.0.0.1:4179/api/health.
+2. If not, starts this script in --serve mode silently in the background.
+3. Opens MapGraph Studio as a standalone app window (Edge/Chrome --app) or browser.
+"""
 
 from __future__ import annotations
 
@@ -7,16 +12,19 @@ import http.server
 import json
 import os
 import shutil
-import socket
 import socketserver
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 import webbrowser
 from pathlib import Path
 
 HOST = "127.0.0.1"
 PORT = 4179
+URL = f"http://{HOST}:{PORT}"
+HEALTH_URL = f"{URL}/api/health"
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = ROOT_DIR / "dist"
 
@@ -117,6 +125,9 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:
         return
 
+    def log_error(self, format: str, *args: object) -> None:
+        return
+
     def _send_json(self, status: int, payload: dict) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(status)
@@ -126,6 +137,9 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
+        if self.path == "/api/health":
+            self._send_json(200, {"status": "ok"})
+            return
         if self.path == "/api/pick-folder":
             try:
                 import tkinter as tk
@@ -140,7 +154,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
             return
-        super().do_GET()
+        try:
+            super().do_GET()
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            pass
 
     def do_POST(self) -> None:
         if self.path == "/api/scan-repo":
@@ -166,11 +183,11 @@ class ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
-def is_port_open(host: str, port: int) -> bool:
+def is_server_healthy() -> bool:
     try:
-        with socket.create_connection((host, port), timeout=0.25):
-            return True
-    except OSError:
+        with urllib.request.urlopen(HEALTH_URL, timeout=0.6) as resp:
+            return resp.status == 200
+    except (urllib.error.URLError, TimeoutError, OSError):
         return False
 
 
@@ -182,56 +199,70 @@ def serve_forever() -> None:
         httpd.serve_forever()
 
 
-def find_app_browser() -> str | None:
-    candidates = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-    ]
-    for path in candidates:
-        if os.path.exists(path):
-            return path
-    return shutil.which("msedge") or shutil.which("chrome")
+def start_background_server() -> None:
+    log_path = ROOT_DIR / ".mapgraph-server.log"
+    python_exe = Path(sys.executable)
+    pythonw_exe = python_exe.with_name("pythonw.exe")
+    runner = str(pythonw_exe if pythonw_exe.is_file() else python_exe)
 
-
-def open_app_window(url: str) -> None:
-    browser = find_app_browser()
-    if browser:
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.Popen(
-            [browser, f"--app={url}", "--window-size=1440,900"],
-            creationflags=creation_flags,
+    creationflags = 0
+    if os.name == "nt":
+        creationflags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         )
-    else:
-        webbrowser.open(url)
 
-
-def main() -> None:
-    if "--serve" in sys.argv:
-        serve_forever()
-        return
-
-    url = f"http://{HOST}:{PORT}"
-
-    if not is_port_open(HOST, PORT):
-        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
-            subprocess, "DETACHED_PROCESS", 0
-        )
+    with log_path.open("a", encoding="utf-8") as log_file:
         subprocess.Popen(
-            [sys.executable, str(Path(__file__).resolve()), "--serve"],
+            [runner, str(Path(__file__).resolve()), "--serve"],
             cwd=str(ROOT_DIR),
-            creationflags=creation_flags,
+            stdin=subprocess.DEVNULL,
+            stdout=log_file,
+            stderr=log_file,
+            creationflags=creationflags,
             close_fds=True,
         )
-        for _ in range(30):
-            if is_port_open(HOST, PORT):
-                break
-            time.sleep(0.1)
 
-    open_app_window(url)
+
+def open_app_window() -> None:
+    candidates = [
+        shutil.which("msedge"),
+        shutil.which("chrome"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Programs\Opera\opera.exe"),
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).is_file():
+            subprocess.Popen(
+                [candidate, f"--app={URL}", "--window-size=1440,900"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+    webbrowser.open(URL)
+
+
+def main() -> int:
+    if "--serve" in sys.argv:
+        serve_forever()
+        return 0
+
+    if not is_server_healthy():
+        start_background_server()
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if is_server_healthy():
+                break
+            time.sleep(0.15)
+
+    open_app_window()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
