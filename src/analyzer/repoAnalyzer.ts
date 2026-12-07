@@ -19,6 +19,13 @@ export interface RepoAnalysisResult {
 
 const IGNORED_DIRS = new Set([
   '.git',
+  '.gradle',
+  '.dart_tool',
+  '.flutter-plugins',
+  '.expo',
+  '.angular',
+  '.svelte-kit',
+  '.parcel-cache',
   'node_modules',
   'dist',
   'dist-cli',
@@ -40,6 +47,7 @@ const IGNORED_DIRS = new Set([
   '.cache',
   'vendor',
   '.pytest_cache',
+  'Pods',
 ]);
 
 const IGNORED_FILES = new Set([
@@ -49,6 +57,35 @@ const IGNORED_FILES = new Set([
   'bun.lockb',
   '.ds_store',
   'thumbs.db',
+  'desktop.ini',
+]);
+
+const IGNORED_EXTS = new Set([
+  'bin',
+  'lock',
+  'stamp',
+  'class',
+  'o',
+  'so',
+  'dll',
+  'exe',
+  'lnk',
+  'jks',
+  'keystore',
+  'apk',
+  'aab',
+  'pyc',
+  'pyo',
+  'woff',
+  'woff2',
+  'ttf',
+  'eot',
+  'ico',
+  'zip',
+  'tar',
+  'gz',
+  'log',
+  'tsbuildinfo',
 ]);
 
 const SOURCE_EXTS = new Set(['ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'py', 'go', 'rs', 'cs']);
@@ -58,7 +95,12 @@ export function shouldIgnoreRepoPath(relPath: string): boolean {
   for (let i = 0; i < parts.length; i++) {
     const seg = parts[i];
     if (i < parts.length - 1 && IGNORED_DIRS.has(seg)) return true;
-    if (i === parts.length - 1 && IGNORED_FILES.has(seg.toLowerCase())) return true;
+    if (i === parts.length - 1) {
+      const lower = seg.toLowerCase();
+      if (IGNORED_FILES.has(lower)) return true;
+      const dotIdx = lower.lastIndexOf('.');
+      if (dotIdx > 0 && IGNORED_EXTS.has(lower.slice(dotIdx + 1))) return true;
+    }
   }
   return false;
 }
@@ -99,7 +141,7 @@ function detectTechStack(files: RepoFileEntry[]): string[] {
       if (deps.vite) stack.add('Vite');
       if (deps.vue) stack.add('Vue');
       if (deps.express) stack.add('Express');
-      if (deps.fastify) stack.add('FastAPI/Fastify'.replace('FastAPI/', ''));
+      if (deps.fastify) stack.add('Fastify');
       if (deps.tailwindcss) stack.add('Tailwind');
       if (deps.prisma || deps['@prisma/client']) stack.add('Prisma');
       if (deps['@supabase/supabase-js']) stack.add('Supabase');
@@ -212,12 +254,7 @@ function extractImports(
   return [...targets];
 }
 
-type ArchLayer =
-  | 'entrypoints'
-  | 'ui'
-  | 'core'
-  | 'data'
-  | 'tests';
+type ArchLayer = 'entrypoints' | 'ui' | 'core' | 'data' | 'tests';
 
 function classifyLayer(filePath: string): ArchLayer {
   const lower = filePath.toLowerCase();
@@ -293,6 +330,11 @@ interface AnalyzedFile {
   layer: ArchLayer;
 }
 
+interface DirNode {
+  dirs: Map<string, DirNode>;
+  files: AnalyzedFile[];
+}
+
 export function analyzeRepoFiles(
   repoName: string,
   rawFiles: RepoFileEntry[],
@@ -306,7 +348,6 @@ export function analyzeRepoFiles(
   const allFileSet = new Set(cleanFiles.map((f) => f.path));
   const detectedStack = detectTechStack(cleanFiles);
 
-  // Cap analyzed display nodes to keep diagram responsive & legible
   const analyzedMap = new Map<string, AnalyzedFile>();
   for (const f of cleanFiles) {
     const ext = getExt(f.path);
@@ -365,24 +406,62 @@ export function analyzeRepoFiles(
       noteParts.push(`in:${info.inDegree} out:${info.imports.length}`);
     }
 
-    // Prioritize linking to hubs or direct core dependencies (up to 2 links per file for clarity)
     const rankedImports = [...info.imports]
       .sort((a, b) => (analyzedMap.get(b)?.inDegree ?? 0) - (analyzedMap.get(a)?.inDegree ?? 0))
-      .slice(0, 2);
+      .slice(0, 1);
 
     let linkSuffix = '';
     if (rankedImports.length > 0) {
       dependencyLinkCount++;
-      linkSuffix = ` -> ${nodeLabelFor(rankedImports[0])}`;
+      // Keep clean link label before -> so parser labels the edge "uses" instead of "in:0 out:1"
+      linkSuffix = `uses -> ${nodeLabelFor(rankedImports[0])}`;
     }
 
     const badgeStr = badges.length > 0 ? ` ${badges.join(' ')}` : '';
-    const noteStr =
-      noteParts.length > 0 || linkSuffix
-        ? ` :: ${noteParts.join(' · ') || 'imports'}${linkSuffix}`
-        : '';
+    const noteText = noteParts.join(' · ');
+    const combinedNote =
+      noteText && linkSuffix ? `${noteText} · ${linkSuffix}` : noteText || linkSuffix;
+    const noteStr = combinedNote ? ` :: ${combinedNote}` : '';
 
     return `${label}${badgeStr}${noteStr}`;
+  };
+
+  // Helper to emit a real nested folder trie (merging empty single-child directory chains cleanly)
+  const emitNestedTrie = (items: AnalyzedFile[], baseIndent: number, lines: string[]) => {
+    const rootTree: DirNode = { dirs: new Map(), files: [] };
+    for (const info of items) {
+      const parts = info.path.split('/');
+      let curr = rootTree;
+      for (let i = 0; i < parts.length - 1; i++) {
+        const d = parts[i];
+        if (!curr.dirs.has(d)) curr.dirs.set(d, { dirs: new Map(), files: [] });
+        curr = curr.dirs.get(d)!;
+      }
+      curr.files.push(info);
+    }
+
+    const walkTree = (node: DirNode, indent: number) => {
+      const pad = '  '.repeat(indent);
+      for (const [dirName, rawChild] of [...node.dirs.entries()].sort((a, b) =>
+        a[0].localeCompare(b[0])
+      )) {
+        // Compress single-child folder chains (e.g. a/b/c/) to avoid unnecessary vertical bloat
+        let mergedName = dirName;
+        let child = rawChild;
+        while (child.files.length === 0 && child.dirs.size === 1) {
+          const nextEntry = [...child.dirs.entries()][0];
+          mergedName = `${mergedName}/${nextEntry[0]}`;
+          child = nextEntry[1];
+        }
+        lines.push(`${pad}${mergedName}/`);
+        walkTree(child, indent + 1);
+      }
+      for (const fileInfo of node.files.slice(0, 120)) {
+        lines.push(`${pad}${formatFileLine(fileInfo)}`);
+      }
+    };
+
+    walkTree(rootTree, baseIndent);
   };
 
   const stackTag = detectedStack.length > 0 ? detectedStack.join(' · ') : 'Local Repository';
@@ -404,29 +483,8 @@ export function analyzeRepoFiles(
       if (items.length === 0) continue;
 
       lines.push(`  ${layer.title} ${layer.color}`);
-      // Group by parent folder when layer has > 8 files
       if (items.length > 8) {
-        const byFolder = new Map<string, AnalyzedFile[]>();
-        for (const item of items) {
-          const parent = item.path.includes('/') ? item.path.split('/').slice(0, -1).join('/') : '.';
-          const arr = byFolder.get(parent) ?? [];
-          arr.push(item);
-          byFolder.set(parent, arr);
-        }
-        for (const [folder, group] of [...byFolder.entries()].sort((a, b) =>
-          a[0].localeCompare(b[0])
-        )) {
-          if (folder === '.') {
-            for (const g of group.slice(0, 20)) {
-              lines.push(`    ${formatFileLine(g)}`);
-            }
-          } else {
-            lines.push(`    ${folder}/`);
-            for (const g of group.slice(0, 100)) {
-              lines.push(`      ${formatFileLine(g)}`);
-            }
-          }
-        }
+        emitNestedTrie(items, 2, lines);
       } else {
         for (const item of items) {
           lines.push(`    ${formatFileLine(item)}`);
@@ -434,40 +492,8 @@ export function analyzeRepoFiles(
       }
     }
   } else {
-    // Codebase Tree View (Graphify style)
     lines.push(`${repoName}/ (${stackTag} · ${cleanFiles.length} files)`);
-
-    interface DirNode {
-      dirs: Map<string, DirNode>;
-      files: AnalyzedFile[];
-    }
-    const rootTree: DirNode = { dirs: new Map(), files: [] };
-
-    for (const info of analyzedMap.values()) {
-      const parts = info.path.split('/');
-      let curr = rootTree;
-      for (let i = 0; i < parts.length - 1; i++) {
-        const d = parts[i];
-        if (!curr.dirs.has(d)) curr.dirs.set(d, { dirs: new Map(), files: [] });
-        curr = curr.dirs.get(d)!;
-      }
-      curr.files.push(info);
-    }
-
-    const walkTree = (node: DirNode, indent: number) => {
-      const pad = '  '.repeat(indent);
-      for (const [dirName, childDir] of [...node.dirs.entries()].sort((a, b) =>
-        a[0].localeCompare(b[0])
-      )) {
-        lines.push(`${pad}${dirName}/`);
-        walkTree(childDir, indent + 1);
-      }
-      for (const fileInfo of node.files.slice(0, 120)) {
-        lines.push(`${pad}${formatFileLine(fileInfo)}`);
-      }
-    };
-
-    walkTree(rootTree, 1);
+    emitNestedTrie([...analyzedMap.values()], 1, lines);
   }
 
   return {
@@ -480,4 +506,3 @@ export function analyzeRepoFiles(
     hubFiles,
   };
 }
-

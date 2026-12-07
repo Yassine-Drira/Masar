@@ -5,6 +5,12 @@ import react from '@vitejs/plugin-react';
 
 const IGNORED_DIRS = new Set([
   '.git',
+  '.gradle',
+  '.dart_tool',
+  '.flutter-plugins',
+  '.expo',
+  '.angular',
+  '.svelte-kit',
   'node_modules',
   'dist',
   'dist-cli',
@@ -25,6 +31,7 @@ const IGNORED_DIRS = new Set([
   'obj',
   '.cache',
   'vendor',
+  'Pods',
 ]);
 
 const TEXT_EXTS = new Set([

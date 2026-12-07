@@ -94,7 +94,10 @@ export interface LayoutEdge {
   colorKey: PaletteColorKey;
   pathD: string;
   isCrossLink?: boolean;
+  isBusSpine?: boolean;
   label?: string;
+  labelX?: number;
+  labelY?: number;
 }
 
 export interface GraphLayout {

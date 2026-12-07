@@ -34,6 +34,12 @@ DIST_DIR = ROOT_DIR / "dist"
 
 IGNORED_DIRS = {
     ".git",
+    ".gradle",
+    ".dart_tool",
+    ".flutter-plugins",
+    ".expo",
+    ".angular",
+    ".svelte-kit",
     "node_modules",
     "dist",
     "dist-cli",
@@ -54,6 +60,7 @@ IGNORED_DIRS = {
     "obj",
     ".cache",
     "vendor",
+    "Pods",
 }
 
 TEXT_EXTS = {

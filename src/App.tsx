@@ -72,7 +72,8 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
-  const [showCrossLinks, setShowCrossLinks] = useState(true);
+  const [crossLinkMode, setCrossLinkMode] = useState<'smart' | 'all' | 'off'>('smart');
+  const showCrossLinks = crossLinkMode !== 'off';
   const [showMnemonics, setShowMnemonics] = useState(true);
   const [spotlightActive, setSpotlightActive] = useState(true);
 
@@ -601,19 +602,19 @@ export function App() {
       {/* Top Studio Header */}
       <header
         style={{
-          height: 50,
+          minHeight: 48,
           flexShrink: 0,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '0 10px',
+          flexWrap: 'wrap',
+          padding: '5px 10px',
           gap: 6,
           backgroundColor: theme.surfaceBg,
           borderBottom: `1px solid ${theme.surfaceBorder}`,
-          overflowX: 'auto',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
           <button
             type="button"
             onClick={() => setSidebarOpen((s) => !s)}
@@ -808,12 +809,14 @@ export function App() {
 
           <button
             type="button"
-            onClick={() => setShowCrossLinks((v) => !v)}
-            title="Toggle semantic cross-links (->)"
-            style={btnStyle(showCrossLinks)}
+            onClick={() =>
+              setCrossLinkMode((m) => (m === 'smart' ? 'all' : m === 'all' ? 'off' : 'smart'))
+            }
+            title="Cycle cross-links: Smart (focus on big graphs) -> All -> Off"
+            style={btnStyle(crossLinkMode !== 'off')}
           >
             <Link2 size={13} />
-            <span>Links</span>
+            <span>{crossLinkMode === 'smart' ? 'Smart' : crossLinkMode === 'all' ? 'All' : 'Off'}</span>
           </button>
 
           <button
@@ -1066,6 +1069,7 @@ export function App() {
             selectedId={selectedId}
             collapsedIds={collapsedIds}
             showCrossLinks={showCrossLinks}
+            crossLinkMode={crossLinkMode}
             showMnemonics={showMnemonics}
             spotlightActive={spotlightActive}
             memoryMode={memoryMode}

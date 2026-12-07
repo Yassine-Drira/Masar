@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeGraphInsights, findShortestGraphPath } from '../src/analyzer/graphInsights';
-import { analyzeRepoFiles } from '../src/analyzer/repoAnalyzer';
+import { analyzeRepoFiles, shouldIgnoreRepoPath } from '../src/analyzer/repoAnalyzer';
 import { WORKSPACE_TREE_TEMPLATE } from '../src/data/presets';
 import {
   exportToInteractiveHTML,
@@ -276,5 +276,29 @@ describe('Universal Deterministic Parser & Layout', () => {
     const shortest = findShortestGraphPath(g, svcA.id, svcB.id);
     // Direct 1-hop bridge via cross-link -> instead of walking all the way up to Root!
     expect(shortest).toEqual([svcA.id, svcB.id]);
+  });
+
+  it('uses Metro Bus Spine for high-fanout parents, outer-lane cross-links, and filters cache noise', () => {
+    expect(shouldIgnoreRepoPath('app/.gradle/8.0/executionHistory.bin')).toBe(true);
+    expect(shouldIgnoreRepoPath('build/hashes.stamp')).toBe(true);
+    expect(shouldIgnoreRepoPath('src/core/engine.ts')).toBe(false);
+
+    const highFanout = [
+      'Root/',
+      '  BigLayer/',
+      ...Array.from({ length: 12 }, (_, i) => `    Item_${i} :: uses -> Item_${(i + 1) % 12}`),
+    ].join('\n');
+
+    const g = parseTextToGraph(highFanout, 'indented');
+    const mindmap = computeGraphLayout(g, { mode: 'mindmap', compact: true });
+    expect(mindmap.edges.some((e) => e.isBusSpine)).toBe(true);
+
+    // Same-column cross-links should route cleanly to the outer right of sibling cards
+    const firstCross = mindmap.crossEdges[0];
+    const src = mindmap.nodes[firstCross.sourceId];
+    expect(firstCross.labelX).toBeGreaterThan(src.x + src.width);
+
+    const hierarchy = computeGraphLayout(g, { mode: 'hierarchy', compact: true });
+    expect(hierarchy.edges.some((e) => e.isBusSpine)).toBe(true);
   });
 });

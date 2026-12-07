@@ -119,22 +119,63 @@ function computeMindmapLayout(
       side: 'right',
     };
 
-    for (const cid of children) {
-      const childPos = nodes[cid];
-      const childNode = graph.nodes[cid];
-      const sx = x + dim.width;
+    if (children.length >= 6) {
+      // High-fanout Metro Bus Spine: prevents thick overlapping curve bundles when 1 parent has 10-100+ children
+      const busX = x + dim.width + Math.round(hGap * 0.42);
       const sy = y + dim.height / 2;
-      const tx = childPos.x;
-      const ty = childPos.y + childPos.height / 2;
-      const cx = sx + (tx - sx) * 0.52;
+      const firstTy = nodes[children[0]].y + nodes[children[0]].height / 2;
+      const lastTy =
+        nodes[children[children.length - 1]].y + nodes[children[children.length - 1]].height / 2;
+      const busColor = graph.nodes[children[0]].branchColor;
 
+      // Single crisp trunk + vertical spine
       edges.push({
-        id: `edge_${nodeId}_${cid}`,
+        id: `bus_${nodeId}`,
         sourceId: nodeId,
-        targetId: cid,
-        colorKey: childNode.branchColor,
-        pathD: `M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ty}, ${tx} ${ty}`,
+        targetId: nodeId,
+        colorKey: busColor,
+        isBusSpine: true,
+        pathD: `M ${x + dim.width} ${sy} L ${busX} ${sy} M ${busX} ${firstTy} L ${busX} ${lastTy}`,
       });
+
+      // Individual horizontal taps with subtle rounded corners
+      const r = 8;
+      for (const cid of children) {
+        const childPos = nodes[cid];
+        const childNode = graph.nodes[cid];
+        const tx = childPos.x;
+        const ty = childPos.y + childPos.height / 2;
+        const tapPath =
+          tx - busX > r + 4
+            ? `M ${busX} ${ty} Q ${busX + r * 0.4} ${ty}, ${busX + r} ${ty} L ${tx} ${ty}`
+            : `M ${busX} ${ty} L ${tx} ${ty}`;
+
+        edges.push({
+          id: `edge_${nodeId}_${cid}`,
+          sourceId: nodeId,
+          targetId: cid,
+          colorKey: childNode.branchColor,
+          pathD: tapPath,
+        });
+      }
+    } else {
+      for (const cid of children) {
+        const childPos = nodes[cid];
+        const childNode = graph.nodes[cid];
+        const sx = x + dim.width;
+        const sy = y + dim.height / 2;
+        const tx = childPos.x;
+        const ty = childPos.y + childPos.height / 2;
+        const cx = sx + (tx - sx) * 0.52;
+
+        edges.push({
+          id: `edge_${nodeId}_${cid}`,
+          sourceId: nodeId,
+          targetId: cid,
+          colorKey: childNode.branchColor,
+          pathD: `M ${sx} ${sy} C ${cx} ${sy}, ${cx} ${ty}, ${tx} ${ty}`,
+        });
+      }
     }
   }
 
@@ -231,22 +272,56 @@ function computeHierarchyLayout(
       side: 'center',
     };
 
-    for (const cid of children) {
-      const childPos = nodes[cid];
-      const childNode = graph.nodes[cid];
+    if (children.length >= 6) {
+      // High-fanout Horizontal Bus Spine for Hierarchy mode
       const sx = x + dim.width / 2;
       const sy = y + dim.height;
-      const tx = childPos.x + childPos.width / 2;
-      const ty = childPos.y;
-      const cy = sy + (ty - sy) * 0.5;
+      const busY = sy + Math.round(vGap * 0.44);
+      const firstTx = nodes[children[0]].x + nodes[children[0]].width / 2;
+      const lastTx =
+        nodes[children[children.length - 1]].x + nodes[children[children.length - 1]].width / 2;
+      const busColor = graph.nodes[children[0]].branchColor;
 
       edges.push({
-        id: `edge_${nodeId}_${cid}`,
+        id: `bus_${nodeId}`,
         sourceId: nodeId,
-        targetId: cid,
-        colorKey: childNode.branchColor,
-        pathD: `M ${sx} ${sy} C ${sx} ${cy}, ${tx} ${cy}, ${tx} ${ty}`,
+        targetId: nodeId,
+        colorKey: busColor,
+        isBusSpine: true,
+        pathD: `M ${sx} ${sy} L ${sx} ${busY} M ${firstTx} ${busY} L ${lastTx} ${busY}`,
       });
+
+      for (const cid of children) {
+        const childPos = nodes[cid];
+        const childNode = graph.nodes[cid];
+        const tx = childPos.x + childPos.width / 2;
+        const ty = childPos.y;
+        edges.push({
+          id: `edge_${nodeId}_${cid}`,
+          sourceId: nodeId,
+          targetId: cid,
+          colorKey: childNode.branchColor,
+          pathD: `M ${tx} ${busY} L ${tx} ${ty}`,
+        });
+      }
+    } else {
+      for (const cid of children) {
+        const childPos = nodes[cid];
+        const childNode = graph.nodes[cid];
+        const sx = x + dim.width / 2;
+        const sy = y + dim.height;
+        const tx = childPos.x + childPos.width / 2;
+        const ty = childPos.y;
+        const cy = sy + (ty - sy) * 0.5;
+
+        edges.push({
+          id: `edge_${nodeId}_${cid}`,
+          sourceId: nodeId,
+          targetId: cid,
+          colorKey: childNode.branchColor,
+          pathD: `M ${sx} ${sy} C ${sx} ${cy}, ${tx} ${cy}, ${tx} ${ty}`,
+        });
+      }
     }
   }
 
@@ -481,36 +556,72 @@ function finalizeLayout(
 ): GraphLayout {
   const crossEdges: LayoutEdge[] = [];
 
-  for (const link of graph.crossLinks) {
+  graph.crossLinks.forEach((link, idx) => {
     const src = nodes[link.sourceId];
     const tgt = nodes[link.targetId];
-    if (!src || !tgt) continue;
+    if (!src || !tgt) return;
 
-    const sx = src.x + src.width / 2;
-    const sy = src.y + src.height / 2;
-    const tx = tgt.x + tgt.width / 2;
-    const ty = tgt.y + tgt.height / 2;
+    let pathD: string;
+    let labelX: number;
+    let labelY: number;
 
-    const dx = tx - sx;
-    const dy = ty - sy;
-    const dist = Math.hypot(dx, dy) || 1;
-    const normX = -dy / dist;
-    const normY = dx / dist;
-    const bow = Math.min(110, dist * 0.22);
+    const lane = idx % 8;
+    const sameColumnMindmap = mode === 'mindmap' && Math.abs(src.x - tgt.x) < 160;
+    const sameRowHierarchy = mode === 'hierarchy' && Math.abs(src.y - tgt.y) < 120;
 
-    const cx = (sx + tx) / 2 + normX * bow;
-    const cy = (sy + ty) / 2 + normY * bow;
+    if (sameColumnMindmap) {
+      // Route cleanly to the outer right of sibling cards on staggered metro lanes
+      const sx = src.x + src.width;
+      const sy = src.y + src.height / 2;
+      const tx = tgt.x + tgt.width;
+      const ty = tgt.y + tgt.height / 2;
+      const outerX = Math.max(sx, tx) + 34 + lane * 18;
+      pathD = `M ${sx} ${sy} C ${outerX} ${sy}, ${outerX} ${ty}, ${tx} ${ty}`;
+      // Cubic Bezier midpoint at t=0.5
+      labelX = 0.125 * sx + 0.75 * outerX + 0.125 * tx;
+      labelY = (sy + ty) / 2;
+    } else if (sameRowHierarchy) {
+      // Route cleanly below sibling cards on staggered horizontal lanes
+      const sx = src.x + src.width / 2;
+      const sy = src.y + src.height;
+      const tx = tgt.x + tgt.width / 2;
+      const ty = tgt.y + tgt.height;
+      const outerY = Math.max(sy, ty) + 32 + lane * 16;
+      pathD = `M ${sx} ${sy} C ${sx} ${outerY}, ${tx} ${outerY}, ${tx} ${ty}`;
+      labelX = (sx + tx) / 2;
+      labelY = 0.125 * sy + 0.75 * outerY + 0.125 * ty;
+    } else {
+      const sx = src.x + src.width / 2;
+      const sy = src.y + src.height / 2;
+      const tx = tgt.x + tgt.width / 2;
+      const ty = tgt.y + tgt.height / 2;
+      const dx = tx - sx;
+      const dy = ty - sy;
+      const dist = Math.hypot(dx, dy) || 1;
+      const normX = -dy / dist;
+      const normY = dx / dist;
+      const stagger = ((idx % 5) - 2) * 16;
+      const bow = Math.min(120, dist * 0.22) + stagger;
+
+      const cx = (sx + tx) / 2 + normX * bow;
+      const cy = (sy + ty) / 2 + normY * bow;
+      pathD = `M ${sx} ${sy} Q ${cx} ${cy}, ${tx} ${ty}`;
+      labelX = 0.25 * sx + 0.5 * cx + 0.25 * tx;
+      labelY = 0.25 * sy + 0.5 * cy + 0.25 * ty;
+    }
 
     crossEdges.push({
       id: link.id,
       sourceId: link.sourceId,
       targetId: link.targetId,
       colorKey: graph.nodes[link.sourceId].branchColor,
-      pathD: `M ${sx} ${sy} Q ${cx} ${cy}, ${tx} ${ty}`,
+      pathD,
       isCrossLink: true,
       label: link.label,
+      labelX,
+      labelY,
     });
-  }
+  });
 
   let minX = Infinity;
   let minY = Infinity;

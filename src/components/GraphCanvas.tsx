@@ -29,6 +29,7 @@ interface GraphCanvasProps {
   selectedId: string | null;
   collapsedIds: Set<string>;
   showCrossLinks: boolean;
+  crossLinkMode?: 'smart' | 'all' | 'off';
   showMnemonics: boolean;
   spotlightActive: boolean;
   memoryMode: boolean;
@@ -87,6 +88,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
   selectedId,
   collapsedIds,
   showCrossLinks,
+  crossLinkMode = 'smart',
   showMnemonics,
   spotlightActive,
   memoryMode,
@@ -318,11 +320,15 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       }
     }
 
-    if (showCrossLinks && layout.crossEdges.length > 0) {
+    const activeLinkMode = !showCrossLinks || crossLinkMode === 'off' ? 'off' : crossLinkMode;
+
+    if (activeLinkMode !== 'off' && layout.crossEdges.length > 0) {
+      const manyLinks = layout.crossEdges.length > 8;
       ctx.setLineDash([6, 4]);
       ctx.lineWidth = baseWidth * 0.95;
+
       if (!highlightedSet) {
-        ctx.globalAlpha = 0.88;
+        ctx.globalAlpha = activeLinkMode === 'smart' && manyLinks ? 0.1 : 0.85;
         for (const [colorKey, path2d] of edgeBatches.crossByColor) {
           ctx.strokeStyle = theme.branches[colorKey].accent;
           ctx.stroke(path2d);
@@ -330,7 +336,8 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
       } else {
         for (const edge of layout.crossEdges) {
           const active = highlightedSet.has(edge.sourceId) || highlightedSet.has(edge.targetId);
-          ctx.globalAlpha = active ? 0.95 : 0.14;
+          if (activeLinkMode === 'smart' && manyLinks && !active) continue;
+          ctx.globalAlpha = active ? 0.95 : 0.12;
           ctx.strokeStyle = theme.branches[edge.colorKey].accent;
           ctx.stroke(new Path2D(edge.pathD));
         }
@@ -372,7 +379,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
     }
 
     ctx.globalAlpha = 1;
-  }, [allPositioned, edgeBatches, graph.nodes, highlightedSet, isLargeGraph, layout.crossEdges, layout.edges, selectedId, showCrossLinks, theme, viewport.height, viewport.width]);
+  }, [allPositioned, crossLinkMode, edgeBatches, graph.nodes, highlightedSet, isLargeGraph, layout.crossEdges, layout.edges, selectedId, showCrossLinks, theme, viewport.height, viewport.width]);
 
   // Apply live transform directly to DOM + canvas + minimap box in rAF (no React re-render)
   const applyVisualTransform = useCallback(() => {
@@ -938,29 +945,25 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
           );
         })}
 
-        {/* Cross-link floating badges */}
+        {/* Cross-link floating badges (auto-decluttered when > 8 dependencies) */}
         {showCrossLinks &&
+          crossLinkMode !== 'off' &&
           !lowDetail &&
           layout.crossEdges.map((edge) => {
             const src = layout.nodes[edge.sourceId];
             const tgt = layout.nodes[edge.targetId];
             if (!src || !tgt || !edge.label) return null;
-            const palette = theme.branches[edge.colorKey];
-            const sx = src.x + src.width / 2;
-            const sy = src.y + src.height / 2;
-            const tx = tgt.x + tgt.width / 2;
-            const ty = tgt.y + tgt.height / 2;
-            const dist = Math.hypot(tx - sx, ty - sy) || 1;
-            const normX = -(ty - sy) / dist;
-            const normY = (tx - sx) / dist;
-            const bow = Math.min(110, dist * 0.22) * 0.5;
-            const mx = (sx + tx) / 2 + normX * bow;
-            const my = (sy + ty) / 2 + normY * bow;
 
-            const isDimmed =
+            const isEdgeHighlighted =
               highlightedSet !== null &&
-              !highlightedSet.has(edge.sourceId) &&
-              !highlightedSet.has(edge.targetId);
+              (highlightedSet.has(edge.sourceId) || highlightedSet.has(edge.targetId));
+
+            // In multi-dependency graphs (> 8 links), only show floating pills for active/focused links
+            if (layout.crossEdges.length > 8 && !isEdgeHighlighted) return null;
+
+            const palette = theme.branches[edge.colorKey];
+            const mx = edge.labelX ?? (src.x + src.width / 2 + tgt.x + tgt.width / 2) / 2;
+            const my = edge.labelY ?? (src.y + src.height / 2 + tgt.y + tgt.height / 2) / 2;
 
             return (
               <div
@@ -981,7 +984,7 @@ export const GraphCanvas: React.FC<GraphCanvasProps> = ({
                   background: theme.surfaceElevated,
                   border: `1px solid ${palette.border}`,
                   color: palette.accent,
-                  opacity: isDimmed ? 0.15 : 0.92,
+                  opacity: highlightedSet !== null && !isEdgeHighlighted ? 0.15 : 0.94,
                   whiteSpace: 'nowrap',
                 }}
               >

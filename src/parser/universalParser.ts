@@ -330,11 +330,12 @@ function extractMetadata(
     });
   }
 
-  // 4. Extract `-> Target` from note (e.g., `Git worktree -> core-engine`)
+  // 4. Extract `-> Target` from note (e.g., `Git worktree -> core-engine` or `main · uses -> Target`)
   if (note) {
     const arrowInNote = note.match(/^(.*?)\s*->\s*(.+)$/);
     if (arrowInNote) {
-      const linkLabel = arrowInNote[1].trim() || 'links to';
+      const prefixParts = arrowInNote[1].split('·').map((s) => s.trim()).filter(Boolean);
+      const linkLabel = prefixParts.length > 0 ? prefixParts[prefixParts.length - 1] : 'links to';
       const target = arrowInNote[2].trim();
       if (target) {
         linkTargets.push({ target, label: linkLabel });
