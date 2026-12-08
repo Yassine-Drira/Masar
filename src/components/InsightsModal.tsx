@@ -46,11 +46,17 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
 
   if (!isOpen || !insights) return null;
 
+  const formatOptionLabel = (label: string, mnemonicIndex: string) => {
+    const trimmed = label.length > 44 ? `${label.slice(0, 20)}...${label.slice(-20)}` : label;
+    return `${trimmed} (#${mnemonicIndex})`;
+  };
+
   const cardStyle: React.CSSProperties = {
     backgroundColor: theme.surfaceElevated,
     border: `1px solid ${theme.surfaceBorder}`,
     borderRadius: 10,
     padding: 12,
+    minWidth: 0,
   };
 
   return (
@@ -111,9 +117,9 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
           </button>
         </div>
 
-        <div style={{ padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div style={{ padding: 18, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 14 }}>
           {/* KPI Strip */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: 10 }}>
             {[
               { label: 'Nodes', val: insights.totalNodes, color: '#22d3ee' },
               { label: 'Leaves', val: insights.leafCount, color: '#34d399' },
@@ -132,7 +138,7 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
 
           {/* BFS Shortest Semantic Path Finder */}
           <div style={cardStyle}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 700, color: theme.textPrimary }}>
                 <Route size={15} style={{ color: '#22d3ee' }} />
                 <span>Shortest Connection Path (BFS across Hierarchy + Cross-Links)</span>
@@ -164,11 +170,16 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
               )}
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 8, alignItems: 'center' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)', gap: 8, alignItems: 'center' }}>
               <select
                 value={effectiveStart}
                 onChange={(e) => setSourceId(e.target.value)}
                 style={{
+                  width: '100%',
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                   padding: '6px 9px',
                   borderRadius: 7,
                   border: `1px solid ${theme.surfaceBorder}`,
@@ -179,15 +190,20 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
               >
                 {graph.orderedNodeIds.slice(0, 400).map((id) => (
                   <option key={id} value={id}>
-                    {graph.nodes[id].label} (#{graph.nodes[id].mnemonicIndex})
+                    {formatOptionLabel(graph.nodes[id].label, graph.nodes[id].mnemonicIndex)}
                   </option>
                 ))}
               </select>
-              <ArrowRight size={14} style={{ color: theme.textMuted }} />
+              <ArrowRight size={14} style={{ color: theme.textMuted, flexShrink: 0 }} />
               <select
                 value={effectiveEnd}
                 onChange={(e) => setTargetId(e.target.value)}
                 style={{
+                  width: '100%',
+                  minWidth: 0,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
                   padding: '6px 9px',
                   borderRadius: 7,
                   border: `1px solid ${theme.surfaceBorder}`,
@@ -198,7 +214,7 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
               >
                 {graph.orderedNodeIds.slice(0, 400).map((id) => (
                   <option key={id} value={id}>
-                    {graph.nodes[id].label} (#{graph.nodes[id].mnemonicIndex})
+                    {formatOptionLabel(graph.nodes[id].label, graph.nodes[id].mnemonicIndex)}
                   </option>
                 ))}
               </select>
@@ -222,6 +238,10 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
                           onClose();
                         }}
                         style={{
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                           padding: '3px 8px',
                           borderRadius: 6,
                           border: `1px solid ${palette.border}`,
@@ -242,7 +262,7 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
           </div>
 
           {/* Two-column: Top Hubs + Branch Balance */}
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 12 }}>
             <div style={cardStyle}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 700, color: theme.textPrimary, marginBottom: 9 }}>
                 <Network size={14} style={{ color: '#34d399' }} />
@@ -255,14 +275,18 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
                     <button
                       key={h.id}
                       type="button"
+                      title={h.label}
                       onClick={() => {
                         onSelectAndFocus(h.id);
                         onClose();
                       }}
                       style={{
+                        width: '100%',
+                        minWidth: 0,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: 8,
                         padding: '6px 9px',
                         borderRadius: 7,
                         border: `1px solid ${theme.surfaceBorder}`,
@@ -272,13 +296,13 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
                         fontSize: 12,
                       }}
                     >
-                      <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
                         <span style={{ width: 8, height: 8, borderRadius: '50%', backgroundColor: palette.accent, flexShrink: 0 }} />
                         <strong style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {h.label}
                         </strong>
                       </span>
-                      <span style={{ fontSize: 11, color: theme.textMuted, fontFamily: "'JetBrains Mono', monospace" }}>
+                      <span style={{ fontSize: 11, color: theme.textMuted, fontFamily: "'JetBrains Mono', monospace", flexShrink: 0, whiteSpace: 'nowrap' }}>
                         deg:{h.totalDegree} (in:{h.crossIn})
                       </span>
                     </button>
@@ -296,10 +320,22 @@ export const InsightsModal: React.FC<InsightsModalProps> = ({
                 {insights.branchDistribution.slice(0, 8).map((b) => {
                   const palette = theme.branches[b.color];
                   return (
-                    <div key={b.id}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, marginBottom: 3 }}>
-                        <span style={{ color: theme.textPrimary, fontWeight: 500 }}>{b.label}</span>
-                        <span style={{ color: theme.textMuted, fontFamily: "'JetBrains Mono', monospace" }}>
+                    <div key={b.id} style={{ minWidth: 0 }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 11.5, marginBottom: 3 }}>
+                        <span
+                          title={b.label}
+                          style={{
+                            color: theme.textPrimary,
+                            fontWeight: 500,
+                            minWidth: 0,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {b.label}
+                        </span>
+                        <span style={{ color: theme.textMuted, fontFamily: "'JetBrains Mono', monospace", flexShrink: 0, whiteSpace: 'nowrap' }}>
                           {b.count} ({b.percent}%)
                         </span>
                       </div>
