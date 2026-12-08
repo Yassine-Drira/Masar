@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new feature, layout improvement, or exporter for Masar
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: What workflow or problem would this feature solve?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working in Masar.
+    validations:
+      required: true
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: Project Alignment
+      options:
+        - label: Works 100% locally / offline without mandatory cloud APIs
+        - label: I would be interested in opening a Pull Request for this

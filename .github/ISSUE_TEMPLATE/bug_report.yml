@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a reproducible bug or unexpected behavior in Masar
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks for taking the time to report a bug! Please fill in the details below.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+      placeholder: Describe what you observed vs. what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal steps (or sample input text) to trigger the issue.
+      placeholder: |
+        1. Paste ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Runtime Environment
+      options:
+        - Vite Dev Server (npm run dev)
+        - Windows Desktop Launcher (launch_mapgraph.pyw)
+        - Static Web Build (dist/)
+        - CLI (dist-cli/cli.mjs)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Browser / Node Version
+      placeholder: e.g. Windows 11, Chrome 131, Node 22

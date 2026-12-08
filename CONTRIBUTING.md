@@ -2,6 +2,22 @@
 
 Thanks for checking out **Masar**! Pull requests, bug reports, parser adapters, layout improvements, and documentation fixes are warmly welcomed.
 
+By participating in this project, you agree to abide by our [Code of Conduct](CODE_OF_CONDUCT.md). For security issues, please follow our [Security Policy](SECURITY.md) instead of opening a public issue.
+
+## Contribution Workflow & Branch Rules
+
+`main` is a **protected branch**. Contributors cannot push or merge directly to `main` — all changes must be submitted via Pull Request and approved by the maintainer (`@Yassine-Drira`):
+
+1. **Fork** the repository on GitHub and clone your fork locally.
+2. **Create a feature branch** from `main` using a clear prefix:
+   - `feat/<short-name>` for new features
+   - `fix/<short-name>` for bug fixes
+   - `docs/<short-name>` for documentation updates
+   - `test/<short-name>` for test improvements
+3. **Keep commits focused** and descriptive (e.g., `fix(parser): preserve task check state in indented format`).
+4. **Run the verification checklist** locally before pushing.
+5. **Open a Pull Request** against `main` using the PR template. Automated CI (`verify (20)` and `verify (22)`) and maintainer review (`CODEOWNERS`) are required before merge.
+
 ## Architecture Overview
 
 | Directory | Responsibility |
@@ -17,7 +33,7 @@ Thanks for checking out **Masar**! Pull requests, bug reports, parser adapters, 
 ## Development Setup
 
 ```bash
-git clone https://github.com/Yassine-Drira/Masar.git
+git clone https://github.com/<your-username>/Masar.git
 cd Masar
 npm install
 npm run dev
@@ -38,5 +54,5 @@ npm run build:cli
 
 1. **Determinism**: Identical source text must always compile into identical node IDs (`fnv1aHash`) and overlap-free coordinates.
 2. **Test Stress Bounds**: Layout changes should pass `tests/edgeCases.test.ts` (including 320-sibling fanout collision checks).
-3. **Zero Tracking / Local-First**: Never add external telemetry, SaaS callbacks, or network dependencies to core parsing/layout/export flows.
-
+3. **Zero Tracking / Local-First**: Never add external telemetry, SaaS callbacks, or hardcoded personal paths to core parsing/layout/export/launcher flows.
+4. **Stay Scoped**: Keep PRs focused on one logical change so reviews stay fast and clear.
