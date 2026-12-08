@@ -35,6 +35,7 @@ export function isSafeImageSrc(src: string): boolean {
   return (
     s.startsWith('data:image/') ||
     s.startsWith('mg-asset://') ||
+    s.startsWith('.masar-assets/') ||
     s.startsWith('.mapgraph-assets/') ||
     s.startsWith('/api/read-asset') ||
     /^https?:\/\//i.test(s)
@@ -51,7 +52,7 @@ export function resolveImageDisplaySrc(
     const key = s.slice('mg-asset://'.length);
     return fileAssets[key] ?? '';
   }
-  if (s.startsWith('.mapgraph-assets/') && baseFolder) {
+  if ((s.startsWith('.masar-assets/') || s.startsWith('.mapgraph-assets/')) && baseFolder) {
     return `/api/read-asset?rootPath=${encodeURIComponent(baseFolder)}&rel=${encodeURIComponent(s)}`;
   }
   if (isSafeImageSrc(s)) return s;

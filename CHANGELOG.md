@@ -9,4 +9,4 @@
 - **Active Recall (Memory Mode)**: Depth-gated label blurring (`L1+`, `L2+`, `L3+`) with click/`Space` reveal.
 - **Local Repository Analyzer (`Scan Repo`) & Graph Insights**: Static import/symbol scanning (`Architecture Layers` and `Dependency Tree` modes), `[hub]` detection, and shortest-path spotlighting.
 - **Dynamic Disk Sync & User-Preferred Open With**: Link local folders, scaffold full planned trees to disk, and open files/folders in any detected or custom user-selected IDE, editor, Obsidian, Terminal, or File Explorer with workspace + file context and persisted user preferences.
-- **Multi-Format Exports & Standalone CLI**: Interactive HTML, Obsidian Canvas (`.canvas`), Mermaid (`.mmd`), Markdown (`.md`), SVG, 2x PNG, canonical JSON, plus `dist-cli/cli.mjs` and the standalone Windows desktop launcher (`launcher/launch_mapgraph.pyw`).
+- **Multi-Format Exports & Standalone CLI**: Interactive HTML, Obsidian Canvas (`.canvas`), Mermaid (`.mmd`), Markdown (`.md`), SVG, 2x PNG, canonical JSON, plus `dist-cli/cli.mjs` and the standalone Windows desktop launcher (`launcher/launch_masar.pyw`).

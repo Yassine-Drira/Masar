@@ -57,7 +57,7 @@ npm run dev
 Open the URL printed in your terminal (usually `http://localhost:5173`).
 
 > **Standalone Desktop Window (Optional, Windows):**
-> Run `npm run build` once, then double-click or run `pythonw launcher/launch_mapgraph.pyw`. It starts a silent local server and opens Masar in its own dedicated app window.
+> Run `npm run build` once, then double-click or run `pythonw launcher/launch_masar.pyw`. It starts a silent local server and opens Masar in its own dedicated app window.
 
 ---
 
@@ -186,7 +186,7 @@ All metadata tokens work across **ASCII trees** (`├──`, `└──`), **Ma
 | `src/analyzer/` | Local repository dependency scanner (`repoAnalyzer.ts`) & graph centrality/path insights (`graphInsights.ts`) |
 | `src/exporters/` | Self-contained HTML, Obsidian JSON Canvas, Mermaid, Markdown, SVG & canonical JSON |
 | `src/utils/` | File tree scaffolding (`fileScaffold.ts`) & inline-image Markdown/PDF renderer (`markdownDoc.ts`) |
-| `launcher/` | Standalone silent local server & desktop window launcher (`launch_mapgraph.pyw`) |
+| `launcher/` | Standalone silent local server & desktop window launcher (`launch_masar.pyw`) |
 
 ### Verification Commands
 

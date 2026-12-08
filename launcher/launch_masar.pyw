@@ -975,7 +975,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 if not base.exists():
                     self._send_json(400, {"error": "Base folder not found."})
                     return
-                assets_dir = (base / ".mapgraph-assets").resolve()
+                assets_dir = (base / ".masar-assets").resolve()
                 assets_dir.relative_to(base)
                 assets_dir.mkdir(parents=True, exist_ok=True)
                 safe_name = re.sub(r"[^a-zA-Z0-9._-]", "-", Path(file_name).name) or "pasted.png"
@@ -984,7 +984,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 target = (assets_dir / safe_name).resolve()
                 target.relative_to(assets_dir)
                 target.write_bytes(raw)
-                rel_path = f".mapgraph-assets/{safe_name}"
+                rel_path = f".masar-assets/{safe_name}"
                 asset_url = f"/api/read-asset?rootPath={urllib.parse.quote(str(base))}&rel={urllib.parse.quote(rel_path)}"
                 self._send_json(200, {"ok": True, "relPath": rel_path, "url": asset_url})
             except Exception as exc:
@@ -1100,7 +1100,7 @@ def serve_forever() -> None:
 
 
 def start_background_server() -> None:
-    log_path = ROOT_DIR / ".mapgraph-server.log"
+    log_path = ROOT_DIR / ".masar-server.log"
     python_exe = Path(sys.executable)
     pythonw_exe = python_exe.with_name("pythonw.exe")
     runner = str(pythonw_exe if pythonw_exe.is_file() else python_exe)

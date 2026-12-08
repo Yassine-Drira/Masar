@@ -1,5 +1,5 @@
 ---
-name: map-graph
+name: masar-graph
 description: >-
   Transform any raw text, notes, codebase tree, documentation, or conversation
   context into valid, deterministic Masar input syntax (ASCII tree,

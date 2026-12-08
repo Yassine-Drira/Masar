@@ -6,6 +6,7 @@ dist-cli/
 
 # Logs & OS files
 *.log
+.masar-server.log
 .mapgraph-server.log
 npm-debug.log*
 yarn-debug.log*

@@ -1147,7 +1147,7 @@ function localRepoPlugin(): Plugin {
               res.end(JSON.stringify({ error: 'Base folder not found.' }));
               return;
             }
-            const assetsDir = path.resolve(base, '.mapgraph-assets');
+            const assetsDir = path.resolve(base, '.masar-assets');
             fs.mkdirSync(assetsDir, { recursive: true });
             let safeName = path.basename(p.fileName || 'pasted.png').replace(/[^a-zA-Z0-9._-]/g, '-');
             if (!/\.(png|jpe?g|webp|gif)$/i.test(safeName)) safeName += '.png';
@@ -1155,7 +1155,7 @@ function localRepoPlugin(): Plugin {
             const relCheck = path.relative(assetsDir, target);
             if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) throw new Error('Invalid path');
             fs.writeFileSync(target, buf);
-            const relPath = `.mapgraph-assets/${safeName}`;
+            const relPath = `.masar-assets/${safeName}`;
             const url = `/api/read-asset?rootPath=${encodeURIComponent(base)}&rel=${encodeURIComponent(relPath)}`;
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json');

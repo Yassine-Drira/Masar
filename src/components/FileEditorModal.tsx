@@ -493,7 +493,10 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           if (raw.startsWith('mg-asset://')) {
             const key = raw.slice('mg-asset://'.length);
             resolvedMap.set(raw, fileAssets[key] ?? '');
-          } else if (raw.startsWith('.mapgraph-assets/') && baseFolder) {
+          } else if (
+            (raw.startsWith('.masar-assets/') || raw.startsWith('.mapgraph-assets/')) &&
+            baseFolder
+          ) {
             const url = `/api/read-asset?rootPath=${encodeURIComponent(baseFolder)}&rel=${encodeURIComponent(raw)}`;
             const dataUrl = await fetchUrlAsDataUrl(url).catch(() => '');
             resolvedMap.set(raw, dataUrl || url);

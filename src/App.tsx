@@ -533,7 +533,7 @@ export function App() {
       return;
     }
     try {
-      // Materialize any virtual mg-asset:// pasted screenshots onto disk inside .mapgraph-assets/
+      // Materialize any virtual mg-asset:// pasted screenshots onto disk inside .masar-assets/
       const assetRelMap = new Map<string, string>();
       for (const [assetId, dataUrl] of Object.entries(activeMap.fileAssets ?? {})) {
         try {

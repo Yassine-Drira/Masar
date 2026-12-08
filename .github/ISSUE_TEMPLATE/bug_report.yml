@@ -31,7 +31,7 @@ body:
       label: Runtime Environment
       options:
         - Vite Dev Server (npm run dev)
-        - Windows Desktop Launcher (launch_mapgraph.pyw)
+        - Windows Desktop Launcher (launch_masar.pyw)
         - Static Web Build (dist/)
         - CLI (dist-cli/cli.mjs)
     validations:
