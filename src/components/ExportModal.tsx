@@ -58,7 +58,7 @@ const EXPORT_META: Record<ExportTab, { label: string; ext: string; mime: string;
     label: 'Canonical JSON',
     ext: 'json',
     mime: 'application/json',
-    desc: 'Full deterministic AST + computed node positions for automation pipelines.',
+    desc: 'Graph AST and computed node positions for automation pipelines.',
   },
 };
 
@@ -184,7 +184,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <FileOutput size={17} style={{ color: '#22d3ee' }} />
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: theme.textPrimary }}>
-              Deterministic Export Studio
+              Export Graph
             </h2>
           </div>
           <button

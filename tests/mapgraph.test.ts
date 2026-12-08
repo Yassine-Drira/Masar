@@ -11,6 +11,11 @@ import {
 } from '../src/exporters/exporters';
 import { computeGraphLayout } from '../src/layout/deterministicLayout';
 import { GalaxyPhysicsEngine } from '../src/layout/galaxySimulation';
+import {
+  DEFAULT_OPEN_WITH_PREFERENCES,
+  loadOpenWithPreferences,
+  saveOpenWithPreferences,
+} from '../src/store/workspaceStore';
 import { buildScaffoldEntries, buildStarterFileContent } from '../src/utils/fileScaffold';
 import {
   buildPrintableDocumentHtml,
@@ -603,5 +608,84 @@ describe('Universal Deterministic Parser & Layout', () => {
     expect(serialized).toBe(
       ['![shot1](mg-asset://one.png)', '![shot2](mg-asset://two.png)', 'Follow-up notes below'].join('\n')
     );
+  });
+
+  it('scaffolds topic nodes with children as folders and resets depth-1 color overrides cleanly', () => {
+    const mapText = ['Workspace', '  BranchOne !rose', '    ChildNote.md', '  BranchTwo !emerald', '    SubTopic', '      Leaf.ts'].join('\n');
+    const g = parseTextToGraph(mapText, 'indented');
+
+    const entries = buildScaffoldEntries(g, {});
+    const subTopicEntry = entries.find((e) => e.nodePath.join('/') === 'Workspace/BranchTwo/SubTopic');
+    const branchTwoEntry = entries.find((e) => e.nodePath.join('/') === 'Workspace/BranchTwo');
+    const leafEntry = entries.find((e) => e.nodePath.join('/') === 'Workspace/BranchTwo/SubTopic/Leaf.ts');
+    expect(branchTwoEntry?.kind).toBe('folder');
+    expect(subTopicEntry?.kind).toBe('folder');
+    expect(leafEntry?.kind).toBe('file');
+
+    // Resetting colorOverride on depth-1 node (order=1 => violet) restores default cycle color, omitting !cyan
+    const branchTwoNode = Object.values(g.nodes).find((n) => n.label === 'BranchTwo')!;
+    const reset = updateNodeInText(g, branchTwoNode.id, { colorOverride: undefined });
+    const reparsed = parseTextToGraph(reset.text, 'indented');
+    const reparsedBranchTwo = Object.values(reparsed.nodes).find((n) => n.label === 'BranchTwo')!;
+    expect(reparsedBranchTwo.colorOverride).toBeUndefined();
+    expect(reparsedBranchTwo.branchColor).toBe('violet');
+  });
+
+  it('persists dynamic user Open With preferences without hardcoded app defaults', () => {
+    const store = new Map<string, string>();
+    (globalThis as unknown as { localStorage: Storage }).localStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+      key: (i: number) => Array.from(store.keys())[i] ?? null,
+      get length() {
+        return store.size;
+      },
+    };
+
+    const initial = loadOpenWithPreferences();
+    expect(initial).toEqual(DEFAULT_OPEN_WITH_PREFERENCES);
+    expect(initial.preferredAppId).toBe('');
+
+    saveOpenWithPreferences({
+      preferredAppId: 'custom_zed',
+      openTargetScope: 'context',
+      customApps: [
+        {
+          id: 'custom_zed',
+          name: 'Zed',
+          kind: 'custom',
+          bin: 'C:\\Tools\\Zed.exe',
+          isCustom: true,
+        },
+      ],
+    });
+    const reloaded = loadOpenWithPreferences();
+    expect(reloaded.preferredAppId).toBe('custom_zed');
+    expect(reloaded.openTargetScope).toBe('context');
+    expect(reloaded.customApps).toHaveLength(1);
+    expect(reloaded.customApps[0].bin).toBe('C:\\Tools\\Zed.exe');
+  });
+
+  it('preserves node label and ID when toggling kind=task in ascii-tree and indented formats', () => {
+    const ascii = ['Workspace/', '├── docs/', '│   └── consensus-notes.md'].join('\n');
+    const g = parseTextToGraph(ascii, 'auto');
+    const target = Object.values(g.nodes).find((n) => n.label === 'consensus-notes.md')!;
+    const patched = updateNodeInText(g, target.id, { kind: 'task' });
+    const reparsed = parseTextToGraph(patched.text, 'auto');
+    const taskNode = reparsed.nodes[target.id];
+    expect(taskNode).toBeDefined();
+    expect(taskNode.label).toBe('consensus-notes.md');
+    expect(taskNode.kind).toBe('task');
+    expect(taskNode.checked).toBe(false);
+
+    const toggled = updateNodeInText(reparsed, taskNode.id, { checked: true });
+    const reparsedChecked = parseTextToGraph(toggled.text, 'auto');
+    expect(reparsedChecked.nodes[target.id].checked).toBe(true);
   });
 });

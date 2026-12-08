@@ -100,7 +100,8 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
     setError(null);
     try {
       const resp = await fetch('/api/pick-folder');
-      if (resp.ok) {
+      const contentType = resp.headers.get('content-type') || '';
+      if (resp.ok && contentType.includes('application/json')) {
         const data = (await resp.json()) as { path?: string };
         if (data.path) {
           setRepoPath(data.path);
@@ -187,10 +188,10 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
             <FolderGit2 size={18} style={{ color: '#34d399' }} />
             <div>
               <h2 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: theme.textPrimary }}>
-                Local Repo Architecture Intelligence
+                Repository Analyzer
               </h2>
               <div style={{ fontSize: 11, color: theme.textMuted }}>
-                100% local static AST/import &amp; stack analysis (GitDiagram + Graphify style)
+                Local static import &amp; folder structure analysis
               </div>
             </div>
           </div>
@@ -234,7 +235,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, color: theme.textPrimary }}>
                   <Layers size={14} style={{ color: '#34d399' }} />
-                  <span>Architecture Layers (GitDiagram)</span>
+                  <span>Architecture Layers</span>
                 </div>
                 <div style={{ fontSize: 11.2, color: theme.textMuted, marginTop: 4 }}>
                   Groups into Entrypoints, UI, Core Engines, Data/Config &amp; Tests with dependency links.
@@ -256,7 +257,7 @@ export const RepoAnalyzerModal: React.FC<RepoAnalyzerModalProps> = ({
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, color: theme.textPrimary }}>
                   <GitBranch size={14} style={{ color: '#38bdf8' }} />
-                  <span>Dependency Tree (Graphify)</span>
+                  <span>Dependency Tree</span>
                 </div>
                 <div style={{ fontSize: 11.2, color: theme.textMuted, marginTop: 4 }}>
                   Preserves folder hierarchy with exported symbols, [hub] badges &amp; import arrows.

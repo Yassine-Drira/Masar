@@ -521,6 +521,8 @@ export function updateNodeInText(
     node.colorOverride = patch.colorOverride;
     if (patch.colorOverride) {
       node.branchColor = patch.colorOverride;
+    } else if (node.depth === 1) {
+      node.branchColor = PALETTE_ORDER[node.order % PALETTE_ORDER.length];
     } else if (node.parentId && copy.nodes[node.parentId]) {
       node.branchColor = copy.nodes[node.parentId].branchColor;
     }

@@ -1,6 +1,6 @@
 import { PRESETS } from '../data/presets';
 import { fnv1aHash } from '../parser/universalParser';
-import { InputFormat, LayoutMode, ThemeId } from '../types/graph';
+import { InputFormat, LayoutMode, OpenWithPreferences, ThemeId } from '../types/graph';
 
 export interface SavedMindmap {
   id: string;
@@ -25,6 +25,46 @@ export interface WorkspaceLibraryState {
 const LIBRARY_STORAGE_KEY = 'masar_studio_library_v1';
 const PREV_LIBRARY_STORAGE_KEY = 'mapgraph_studio_library_v2';
 const LEGACY_STORAGE_KEY = 'mapgraph_studio_workspace_v1';
+const OPEN_WITH_PREFS_KEY = 'masar_open_with_prefs_v1';
+
+export const DEFAULT_OPEN_WITH_PREFERENCES: OpenWithPreferences = {
+  preferredAppId: '',
+  openTargetScope: 'context',
+  customApps: [],
+};
+
+export function loadOpenWithPreferences(): OpenWithPreferences {
+  try {
+    const raw = localStorage.getItem(OPEN_WITH_PREFS_KEY);
+    if (!raw) return DEFAULT_OPEN_WITH_PREFERENCES;
+    const parsed = JSON.parse(raw) as Partial<OpenWithPreferences>;
+    const customApps = Array.isArray(parsed.customApps)
+      ? parsed.customApps.filter(
+          (a) =>
+            a &&
+            typeof a.id === 'string' &&
+            typeof a.name === 'string' &&
+            typeof a.bin === 'string' &&
+            a.bin.trim().length > 0
+        )
+      : [];
+    return {
+      preferredAppId: typeof parsed.preferredAppId === 'string' ? parsed.preferredAppId : '',
+      openTargetScope: parsed.openTargetScope === 'root' ? 'root' : 'context',
+      customApps: customApps.map((a) => ({ ...a, kind: 'custom', isCustom: true })),
+    };
+  } catch {
+    return DEFAULT_OPEN_WITH_PREFERENCES;
+  }
+}
+
+export function saveOpenWithPreferences(prefs: OpenWithPreferences): void {
+  try {
+    localStorage.setItem(OPEN_WITH_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function createMindmapRecord(params: {
   title: string;

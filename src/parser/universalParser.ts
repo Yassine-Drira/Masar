@@ -56,6 +56,7 @@ interface RawParsedLine {
 interface ExtractedMeta {
   label: string;
   kind: NodeKind;
+  checked?: boolean;
   extension?: string;
   note?: string;
   tags: string[];
@@ -292,9 +293,20 @@ function parseMarkdownLines(lines: string[]): RawParsedLine[] {
 function extractMetadata(
   rawText: string,
   depth: number,
-  isTask?: boolean
+  isTask?: boolean,
+  initialChecked?: boolean
 ): ExtractedMeta {
   let text = rawText.trim();
+  let resolvedIsTask = Boolean(isTask);
+  let checked: boolean | undefined = initialChecked;
+  if (depth > 0) {
+    const taskPrefix = text.match(/^\[([ xX])\]\s+(.+)$/);
+    if (taskPrefix) {
+      resolvedIsTask = true;
+      checked = taskPrefix[1].toLowerCase() === 'x';
+      text = taskPrefix[2].trim();
+    }
+  }
   let note: string | undefined;
   const tags: string[] = [];
   const badges: string[] = [];
@@ -406,7 +418,7 @@ function extractMetadata(
     if (cleanLabel.endsWith('/')) {
       cleanLabel = cleanLabel.slice(0, -1);
     }
-  } else if (isTask) {
+  } else if (resolvedIsTask) {
     kind = 'task';
   } else if (cleanLabel.endsWith('/')) {
     kind = 'folder';
@@ -425,6 +437,7 @@ function extractMetadata(
   return {
     label: cleanLabel || rawText,
     kind,
+    checked: resolvedIsTask ? Boolean(checked) : undefined,
     extension,
     note,
     tags,
@@ -527,7 +540,7 @@ export function parseTextToGraph(
       });
     }
 
-    const meta = extractMetadata(item.rawText, depth, item.isTask);
+    const meta = extractMetadata(item.rawText, depth, item.isTask, item.checked);
     const parentBucketKey = parentNode ? parentNode.id : '__root__';
     let siblingSet = siblingNamesByParent.get(parentBucketKey);
     if (!siblingSet) {
@@ -594,7 +607,7 @@ export function parseTextToGraph(
       childrenIds: [],
       path,
       lineNumber: item.lineNumber,
-      checked: item.checked,
+      checked: meta.checked ?? item.checked,
     };
 
     nodes[id] = node;

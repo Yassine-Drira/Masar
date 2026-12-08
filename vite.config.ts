@@ -1,4 +1,4 @@
-import { spawn, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -119,36 +119,59 @@ const SYNTHETIC_LAYERS = new Set([
 interface DetectedApp {
   id: string;
   name: string;
-  kind: 'ide' | 'notes' | 'terminal' | 'system';
+  kind: 'ide' | 'notes' | 'terminal' | 'system' | 'custom';
   bin: string;
 }
 
 function findFirstBinary(candidates: string[]): string | null {
   const localAppData = process.env.LOCALAPPDATA ?? '';
   const programFiles = process.env.ProgramFiles ?? '';
+  const programFilesX86 = process.env['ProgramFiles(x86)'] ?? '';
+  const userProfile = process.env.USERPROFILE ?? os.homedir();
+  const pathDirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+
   for (const raw of candidates) {
     const expanded = raw
       .replace(/%LOCALAPPDATA%/gi, localAppData)
-      .replace(/%ProgramFiles%/gi, programFiles);
+      .replace(/%ProgramFiles\(x86\)%/gi, programFilesX86)
+      .replace(/%ProgramFiles%/gi, programFiles)
+      .replace(/%USERPROFILE%/gi, userProfile);
+
     if (expanded.includes('*')) {
-      const parent = path.dirname(path.dirname(expanded));
-      if (fs.existsSync(parent)) {
-        const sub = fs
-          .readdirSync(parent)
-          .filter((d) => d.toLowerCase().startsWith('pycharm'))
-          .sort()
-          .pop();
-        if (sub) {
-          const bin = path.join(parent, sub, 'bin', 'pycharm64.exe');
-          if (fs.existsSync(bin)) return bin;
+      const parts = expanded.split(/[\\/]/);
+      const wildIdx = parts.findIndex((p) => p.includes('*'));
+      if (wildIdx > 0) {
+        const parent = parts.slice(0, wildIdx).join(path.sep) || path.sep;
+        const pattern = parts[wildIdx];
+        const prefix = pattern.split('*')[0].toLowerCase();
+        const tail = parts.slice(wildIdx + 1);
+        if (fs.existsSync(parent)) {
+          try {
+            const matches = fs
+              .readdirSync(parent, { withFileTypes: true })
+              .filter((d) => d.isDirectory() && d.name.toLowerCase().startsWith(prefix))
+              .map((d) => d.name)
+              .sort()
+              .reverse();
+            for (const matchDir of matches) {
+              const candidatePath = path.join(parent, matchDir, ...tail);
+              if (fs.existsSync(candidatePath)) return candidatePath;
+            }
+          } catch {
+            // ignore unreadable dirs
+          }
         }
       }
       continue;
     }
-    if (path.isAbsolute(expanded) && fs.existsSync(expanded)) return expanded;
-    const pathDirs = (process.env.PATH ?? '').split(path.delimiter);
+
+    if (path.isAbsolute(expanded)) {
+      if (fs.existsSync(expanded)) return expanded;
+      continue;
+    }
+
     for (const dir of pathDirs) {
-      for (const ext of process.platform === 'win32' ? ['.exe', '.cmd', ''] : ['']) {
+      for (const ext of process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : ['']) {
         const full = path.join(dir, `${expanded}${ext}`);
         if (fs.existsSync(full)) return full;
       }
@@ -159,31 +182,238 @@ function findFirstBinary(candidates: string[]): string | null {
 
 function detectInstalledApps(): DetectedApp[] {
   const apps: DetectedApp[] = [];
-  const agy = findFirstBinary(['%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe', 'agy']);
-  if (agy) apps.push({ id: 'antigravity', name: 'Antigravity', kind: 'ide', bin: agy });
+  const specs: Array<{ id: string; name: string; kind: DetectedApp['kind']; candidates: string[] }> = [
+    {
+      id: 'vscode',
+      name: 'VS Code',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe',
+        '%ProgramFiles%\\Microsoft VS Code\\Code.exe',
+        '/Applications/Visual Studio Code.app',
+        'code',
+      ],
+    },
+    {
+      id: 'vscode-insiders',
+      name: 'VS Code Insiders',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Microsoft VS Code Insiders\\Code - Insiders.exe',
+        '%ProgramFiles%\\Microsoft VS Code Insiders\\Code - Insiders.exe',
+        '/Applications/Visual Studio Code - Insiders.app',
+        'code-insiders',
+      ],
+    },
+    {
+      id: 'vscodium',
+      name: 'VSCodium',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\VSCodium\\VSCodium.exe',
+        '%ProgramFiles%\\VSCodium\\VSCodium.exe',
+        '/Applications/VSCodium.app',
+        'codium',
+      ],
+    },
+    {
+      id: 'cursor',
+      name: 'Cursor',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe',
+        '%ProgramFiles%\\Cursor\\Cursor.exe',
+        '/Applications/Cursor.app',
+        'cursor',
+      ],
+    },
+    {
+      id: 'windsurf',
+      name: 'Windsurf',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Windsurf\\Windsurf.exe',
+        '%ProgramFiles%\\Windsurf\\Windsurf.exe',
+        '/Applications/Windsurf.app',
+        'windsurf',
+      ],
+    },
+    {
+      id: 'trae',
+      name: 'Trae',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Trae\\Trae.exe',
+        '%ProgramFiles%\\Trae\\Trae.exe',
+        '/Applications/Trae.app',
+        'trae',
+      ],
+    },
+    {
+      id: 'zed',
+      name: 'Zed',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Zed\\Zed.exe',
+        '%LOCALAPPDATA%\\Zed\\Zed.exe',
+        '/Applications/Zed.app',
+        'zed',
+      ],
+    },
+    {
+      id: 'antigravity',
+      name: 'Antigravity',
+      kind: 'ide',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Antigravity\\Antigravity.exe',
+        '/Applications/Antigravity.app',
+        'agy',
+      ],
+    },
+    {
+      id: 'sublime',
+      name: 'Sublime Text',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\Sublime Text\\subl.exe',
+        '%ProgramFiles%\\Sublime Text 3\\subl.exe',
+        '/Applications/Sublime Text.app',
+        'subl',
+      ],
+    },
+    {
+      id: 'notepadpp',
+      name: 'Notepad++',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\Notepad++\\notepad++.exe',
+        '%ProgramFiles(x86)%\\Notepad++\\notepad++.exe',
+        'notepad++',
+      ],
+    },
+    {
+      id: 'pycharm',
+      name: 'PyCharm',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\PyCharm*\\bin\\pycharm64.exe',
+        '%LOCALAPPDATA%\\Programs\\PyCharm*\\bin\\pycharm64.exe',
+        '/Applications/PyCharm.app',
+        'pycharm64',
+        'pycharm',
+      ],
+    },
+    {
+      id: 'webstorm',
+      name: 'WebStorm',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\WebStorm*\\bin\\webstorm64.exe',
+        '%LOCALAPPDATA%\\Programs\\WebStorm*\\bin\\webstorm64.exe',
+        '/Applications/WebStorm.app',
+        'webstorm64',
+        'webstorm',
+      ],
+    },
+    {
+      id: 'idea',
+      name: 'IntelliJ IDEA',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\IntelliJ IDEA*\\bin\\idea64.exe',
+        '%LOCALAPPDATA%\\Programs\\IntelliJ IDEA*\\bin\\idea64.exe',
+        '/Applications/IntelliJ IDEA.app',
+        'idea64',
+        'idea',
+      ],
+    },
+    {
+      id: 'goland',
+      name: 'GoLand',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\GoLand*\\bin\\goland64.exe',
+        '%LOCALAPPDATA%\\Programs\\GoLand*\\bin\\goland64.exe',
+        '/Applications/GoLand.app',
+        'goland64',
+        'goland',
+      ],
+    },
+    {
+      id: 'rider',
+      name: 'Rider',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\JetBrains Rider*\\bin\\rider64.exe',
+        '%LOCALAPPDATA%\\Programs\\Rider*\\bin\\rider64.exe',
+        '/Applications/Rider.app',
+        'rider64',
+        'rider',
+      ],
+    },
+    {
+      id: 'clion',
+      name: 'CLion',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\CLion*\\bin\\clion64.exe',
+        '%LOCALAPPDATA%\\Programs\\CLion*\\bin\\clion64.exe',
+        '/Applications/CLion.app',
+        'clion64',
+        'clion',
+      ],
+    },
+    {
+      id: 'phpstorm',
+      name: 'PhpStorm',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\JetBrains\\PhpStorm*\\bin\\phpstorm64.exe',
+        '%LOCALAPPDATA%\\Programs\\PhpStorm*\\bin\\phpstorm64.exe',
+        '/Applications/PhpStorm.app',
+        'phpstorm64',
+        'phpstorm',
+      ],
+    },
+    {
+      id: 'android-studio',
+      name: 'Android Studio',
+      kind: 'ide',
+      candidates: [
+        '%ProgramFiles%\\Android\\Android Studio\\bin\\studio64.exe',
+        '%LOCALAPPDATA%\\Programs\\Android Studio\\bin\\studio64.exe',
+        '/Applications/Android Studio.app',
+        'studio64',
+      ],
+    },
+    {
+      id: 'obsidian',
+      name: 'Obsidian',
+      kind: 'notes',
+      candidates: [
+        '%LOCALAPPDATA%\\Programs\\Obsidian\\Obsidian.exe',
+        '%LOCALAPPDATA%\\Obsidian\\Obsidian.exe',
+        '/Applications/Obsidian.app',
+        'obsidian',
+      ],
+    },
+  ];
 
-  const vscode = findFirstBinary([
-    '%LOCALAPPDATA%\\Programs\\Microsoft VS Code\\Code.exe',
-    '%ProgramFiles%\\Microsoft VS Code\\Code.exe',
-    'code',
-  ]);
-  if (vscode) apps.push({ id: 'vscode', name: 'VS Code', kind: 'ide', bin: vscode });
+  for (const spec of specs) {
+    const bin = findFirstBinary(spec.candidates);
+    if (bin) {
+      apps.push({ id: spec.id, name: spec.name, kind: spec.kind, bin });
+    }
+  }
 
-  const cursor = findFirstBinary(['%LOCALAPPDATA%\\Programs\\cursor\\Cursor.exe', 'cursor']);
-  if (cursor) apps.push({ id: 'cursor', name: 'Cursor', kind: 'ide', bin: cursor });
-
-  const pycharm = findFirstBinary(['%ProgramFiles%\\JetBrains\\PyCharm*\\bin\\pycharm64.exe', 'pycharm64']);
-  if (pycharm) apps.push({ id: 'pycharm', name: 'PyCharm', kind: 'ide', bin: pycharm });
-
-  const obsidian = findFirstBinary([
-    '%LOCALAPPDATA%\\Programs\\Obsidian\\Obsidian.exe',
-    '%LOCALAPPDATA%\\Obsidian\\Obsidian.exe',
-    'obsidian',
-  ]);
-  if (obsidian) apps.push({ id: 'obsidian', name: 'Obsidian', kind: 'notes', bin: obsidian });
-
+  const wtBin = process.platform === 'win32' ? findFirstBinary(['wt']) : null;
+  apps.push({
+    id: 'terminal',
+    name: wtBin ? 'Windows Terminal' : 'Terminal',
+    kind: 'terminal',
+    bin: wtBin || 'terminal',
+  });
   apps.push({ id: 'explorer', name: 'File Explorer', kind: 'system', bin: 'explorer' });
-  apps.push({ id: 'terminal', name: 'Terminal', kind: 'terminal', bin: 'terminal' });
   apps.push({ id: 'default', name: 'Default App', kind: 'system', bin: 'default' });
   return apps;
 }
@@ -355,11 +585,79 @@ function autoDetectRoot(rootLabel: string, samplePaths: string[][]): string | nu
   return null;
 }
 
+const VSCODE_FAMILY_IDS = new Set([
+  'vscode',
+  'vscode-insiders',
+  'vscodium',
+  'cursor',
+  'windsurf',
+  'trae',
+  'antigravity',
+]);
+const JETBRAINS_AND_ZED_IDS = new Set([
+  'zed',
+  'pycharm',
+  'webstorm',
+  'idea',
+  'goland',
+  'rider',
+  'clion',
+  'phpstorm',
+  'android-studio',
+]);
+
+function resolveNodeDiskPathOrAncestor(
+  rootPath: string,
+  nodePath: string[],
+  label: string
+): { target: string; isFallback: boolean } {
+  try {
+    return { target: resolveNodeDiskPath(rootPath, nodePath, label), isFallback: false };
+  } catch {
+    const { base, target } = computeIntendedDiskPath(rootPath, nodePath);
+    let cursor = path.dirname(target);
+    while (cursor && cursor.length >= base.length) {
+      if (fs.existsSync(cursor)) {
+        return { target: cursor, isFallback: true };
+      }
+      const next = path.dirname(cursor);
+      if (next === cursor) break;
+      cursor = next;
+    }
+    return { target: base, isFallback: true };
+  }
+}
+
+function spawnDetachedApp(bin: string, args: string[], cwd: string): void {
+  if (process.platform === 'darwin' && bin.endsWith('.app')) {
+    const child = spawn('open', ['-a', bin, ...args], {
+      cwd,
+      detached: true,
+      stdio: 'ignore',
+    });
+    child.on('error', () => {});
+    child.unref();
+    return;
+  }
+  const isScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin);
+  const child = spawn(bin, args, {
+    cwd,
+    detached: true,
+    stdio: 'ignore',
+    shell: isScript,
+    windowsHide: isScript,
+  });
+  child.on('error', () => {});
+  child.unref();
+}
+
 function openWithApp(
   appId: string,
   target: string,
   baseDir?: string,
-  forceFolder = false
+  forceFolder = false,
+  customBin?: string,
+  customName?: string
 ): string {
   const apps = new Map(detectInstalledApps().map((a) => [a.id, a]));
   const stat = fs.statSync(target);
@@ -368,29 +666,46 @@ function openWithApp(
     : forceFolder && baseDir
       ? baseDir
       : path.dirname(target);
+  const workspaceDir = baseDir && fs.existsSync(baseDir) ? baseDir : folder;
 
-  if (appId === 'vscode' || appId === 'cursor' || appId === 'antigravity' || appId === 'pycharm') {
+  if (customBin) {
+    const resolvedBin = path.resolve(customBin);
+    if (!fs.existsSync(resolvedBin)) {
+      throw new Error(`Custom app executable not found: ${resolvedBin}`);
+    }
+    const openItem = forceFolder ? folder : target;
+    spawnDetachedApp(resolvedBin, [openItem], folder);
+    return customName || path.basename(resolvedBin, path.extname(resolvedBin));
+  }
+
+  if (VSCODE_FAMILY_IDS.has(appId) || JETBRAINS_AND_ZED_IDS.has(appId) || appId === 'sublime' || appId === 'notepadpp') {
     const info = apps.get(appId);
     if (!info) throw new Error(`App '${appId}' not installed.`);
     let args: string[];
-    if (forceFolder || stat.isDirectory()) {
-      args = appId === 'pycharm' ? [folder] : ['--new-window', folder];
+    if (appId === 'notepadpp') {
+      args = [forceFolder ? folder : target];
+    } else if (forceFolder || stat.isDirectory()) {
+      if (VSCODE_FAMILY_IDS.has(appId)) args = ['--new-window', folder];
+      else if (appId === 'sublime') args = ['-n', folder];
+      else args = [folder];
     } else {
-      const workspaceDir = baseDir && fs.existsSync(baseDir) ? baseDir : path.dirname(target);
-      args = appId === 'pycharm' ? [target] : ['--new-window', workspaceDir, target];
+      if (VSCODE_FAMILY_IDS.has(appId)) args = ['--new-window', workspaceDir, target];
+      else if (appId === 'sublime') args = ['-n', workspaceDir, target];
+      else args = [workspaceDir, target];
     }
-    spawn(info.bin, args, {
-      cwd: folder,
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: true,
-    }).unref();
+    spawnDetachedApp(info.bin, args, folder);
     return info.name;
   }
+
   if (appId === 'obsidian') {
-    const uri = `obsidian://open?path=${encodeURIComponent(target)}`;
+    const uri = `obsidian://open?path=${encodeURIComponent(forceFolder ? folder : target)}`;
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '', uri], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const psEsc = uri.replace(/'/g, "''");
+      spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process '${psEsc}'`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
     } else {
       spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [uri], { detached: true, stdio: 'ignore' }).unref();
     }
@@ -398,31 +713,60 @@ function openWithApp(
   }
   if (appId === 'explorer') {
     if (process.platform === 'win32') {
-      const args = stat.isFile() && !forceFolder ? [`/select,${target}`] : [folder];
-      spawn('explorer.exe', args, { detached: true, stdio: 'ignore' }).unref();
+      if (stat.isFile() && !forceFolder) {
+        spawn('explorer.exe', [`/select,"${target}"`], {
+          detached: true,
+          stdio: 'ignore',
+          windowsVerbatimArguments: true,
+        }).unref();
+      } else {
+        spawn('explorer.exe', [folder], { detached: true, stdio: 'ignore' }).unref();
+      }
     } else {
-      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [stat.isFile() && process.platform === 'darwin' ? '-R' : folder, target], { detached: true, stdio: 'ignore' }).unref();
+      const openArgs = stat.isFile() && !forceFolder && process.platform === 'darwin' ? ['-R', target] : [folder];
+      spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', openArgs, { detached: true, stdio: 'ignore' }).unref();
     }
     return 'File Explorer';
   }
   if (appId === 'terminal') {
+    const termInfo = apps.get('terminal');
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', 'Masar Terminal', 'powershell.exe', '-NoExit'], {
-        cwd: folder,
-        detached: true,
-        stdio: 'ignore',
-      }).unref();
+      const folderEsc = folder.replace(/'/g, "''");
+      if (termInfo && termInfo.bin !== 'terminal' && fs.existsSync(termInfo.bin)) {
+        spawn(
+          'powershell.exe',
+          ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process wt.exe -ArgumentList '-d', '${folderEsc}'`],
+          { detached: true, stdio: 'ignore', windowsHide: true }
+        ).unref();
+        return termInfo.name;
+      }
+      spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-WindowStyle',
+          'Hidden',
+          '-Command',
+          `Start-Process powershell.exe -WorkingDirectory '${folderEsc}' -ArgumentList '-NoExit'`,
+        ],
+        { detached: true, stdio: 'ignore', windowsHide: true }
+      ).unref();
     } else if (process.platform === 'darwin') {
       spawn('open', ['-a', 'Terminal', folder], { detached: true, stdio: 'ignore' }).unref();
     } else {
       spawn('x-terminal-emulator', ['--working-directory', folder], { detached: true, stdio: 'ignore' }).unref();
     }
-    return 'Terminal';
+    return termInfo?.name || 'Terminal';
   }
   if (appId === 'default') {
     const openItem = forceFolder ? folder : target;
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '', openItem], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const itemEsc = openItem.replace(/'/g, "''");
+      spawn('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process -FilePath '${itemEsc}'`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
     } else {
       spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [openItem], { detached: true, stdio: 'ignore' }).unref();
     }
@@ -435,6 +779,81 @@ function localRepoPlugin(): Plugin {
   return {
     name: 'masar-local-repo-api',
     configureServer(server) {
+      server.middlewares.use('/api/pick-folder', (_req, res) => {
+        const sendResult = (chosen: string) => {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ path: chosen.trim() }));
+        };
+        const sendError = (err: unknown) => {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : 'Folder picker failed',
+            })
+          );
+        };
+
+        if (process.platform === 'win32') {
+          const psScript = [
+            'Add-Type -AssemblyName System.Windows.Forms',
+            '$owner = New-Object System.Windows.Forms.Form',
+            '$owner.TopMost = $true',
+            '$owner.StartPosition = "Manual"',
+            '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+            '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+            '$owner.ShowInTaskbar = $false',
+            '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+            '$dialog.Description = "Select Local Repository Folder"',
+            '$dialog.UseDescriptionForTitle = $true',
+            'try { if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $dialog.SelectedPath } } finally { $owner.Dispose() }',
+          ].join('; ');
+          execFile(
+            'powershell.exe',
+            ['-NoProfile', '-STA', '-Command', psScript],
+            { windowsHide: true, timeout: 120_000 },
+            (err, stdout) => {
+              if (err) {
+                sendError(err);
+                return;
+              }
+              sendResult(stdout || '');
+            }
+          );
+          return;
+        }
+
+        if (process.platform === 'darwin') {
+          execFile(
+            'osascript',
+            ['-e', 'POSIX path of (choose folder with prompt "Select Local Repository Folder")'],
+            { timeout: 120_000 },
+            (err, stdout) => {
+              if (err) {
+                sendResult('');
+                return;
+              }
+              sendResult(stdout || '');
+            }
+          );
+          return;
+        }
+
+        execFile(
+          'zenity',
+          ['--file-selection', '--directory', '--title=Select Local Repository Folder'],
+          { timeout: 120_000 },
+          (err, stdout) => {
+            if (err) {
+              sendResult('');
+              return;
+            }
+            sendResult(stdout || '');
+          }
+        );
+      });
+
       server.middlewares.use('/api/check-path', (req, res) => {
         if (req.method !== 'POST') {
           res.statusCode = 405;
@@ -449,7 +868,14 @@ function localRepoPlugin(): Plugin {
             if (!p.rootPath) {
               res.statusCode = 200;
               res.setHeader('Content-Type', 'application/json');
-              res.end(JSON.stringify({ exists: false, resolvedPath: '' }));
+              res.end(JSON.stringify({ exists: false, rootExists: true, resolvedPath: '' }));
+              return;
+            }
+            const base = path.resolve(p.rootPath);
+            if (!fs.existsSync(base) || !fs.statSync(base).isDirectory()) {
+              res.statusCode = 200;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ exists: false, rootExists: false, resolvedPath: '' }));
               return;
             }
             const { target } = computeIntendedDiskPath(p.rootPath, p.nodePath ?? []);
@@ -459,6 +885,7 @@ function localRepoPlugin(): Plugin {
             res.end(
               JSON.stringify({
                 exists,
+                rootExists: true,
                 resolvedPath: target,
                 isDir: exists ? fs.statSync(target).isDirectory() : false,
               })
@@ -466,7 +893,12 @@ function localRepoPlugin(): Plugin {
           } catch (err) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Check failed' }));
+            res.end(
+              JSON.stringify({
+                rootExists: true,
+                error: err instanceof Error ? err.message : 'Check failed',
+              })
+            );
           }
         });
       });
@@ -868,6 +1300,98 @@ function localRepoPlugin(): Plugin {
         });
       });
 
+      server.middlewares.use('/api/pick-app', (_req, res) => {
+        const sendResult = (chosenPath: string, nameHint?: string) => {
+          const cleanPath = chosenPath.trim();
+          const cleanName =
+            (nameHint && nameHint.trim()) ||
+            (cleanPath ? path.basename(cleanPath, path.extname(cleanPath)) : '');
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ path: cleanPath, name: cleanName }));
+        };
+        const sendError = (err: unknown) => {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              error: err instanceof Error ? err.message : 'App picker failed',
+            })
+          );
+        };
+
+        if (process.platform === 'win32') {
+          const psScript = [
+            'Add-Type -AssemblyName System.Windows.Forms',
+            '$owner = New-Object System.Windows.Forms.Form',
+            '$owner.TopMost = $true',
+            '$owner.StartPosition = "Manual"',
+            '$owner.Location = New-Object System.Drawing.Point(-32000, -32000)',
+            '$owner.Size = New-Object System.Drawing.Size(1, 1)',
+            '$owner.ShowInTaskbar = $false',
+            '$dialog = New-Object System.Windows.Forms.OpenFileDialog',
+            '$dialog.Title = "Select Application to Open Files/Folders"',
+            '$dialog.Filter = "Applications (*.exe;*.cmd;*.bat;*.lnk)|*.exe;*.cmd;*.bat;*.lnk|All files (*.*)|*.*"',
+            '$dialog.DereferenceLinks = $false',
+            'try {',
+            '  if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {',
+            '    $chosen = $dialog.FileName',
+            '    $name = [System.IO.Path]::GetFileNameWithoutExtension($chosen)',
+            '    if ($chosen.EndsWith(".lnk", [System.StringComparison]::OrdinalIgnoreCase)) {',
+            '      $shell = New-Object -ComObject WScript.Shell',
+            '      $sc = $shell.CreateShortcut($chosen)',
+            '      if ($sc.TargetPath) { $chosen = $sc.TargetPath }',
+            '    }',
+            '    Write-Output "$chosen`n$name"',
+            '  }',
+            '} finally { $owner.Dispose() }',
+          ].join('; ');
+          execFile(
+            'powershell.exe',
+            ['-NoProfile', '-STA', '-Command', psScript],
+            { windowsHide: true, timeout: 120_000 },
+            (err, stdout) => {
+              if (err) {
+                sendError(err);
+                return;
+              }
+              const lines = (stdout || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+              sendResult(lines[0] || '', lines[1] || '');
+            }
+          );
+          return;
+        }
+
+        if (process.platform === 'darwin') {
+          execFile(
+            'osascript',
+            ['-e', 'POSIX path of (choose file of type {"app"} with prompt "Select Application")'],
+            { timeout: 120_000 },
+            (err, stdout) => {
+              if (err) {
+                sendResult('');
+                return;
+              }
+              sendResult(stdout || '');
+            }
+          );
+          return;
+        }
+
+        execFile(
+          'zenity',
+          ['--file-selection', '--title=Select Application Executable'],
+          { timeout: 120_000 },
+          (err, stdout) => {
+            if (err) {
+              sendResult('');
+              return;
+            }
+            sendResult(stdout || '');
+          }
+        );
+      });
+
       server.middlewares.use('/api/open-with', (req, res) => {
         if (req.method !== 'POST') {
           res.statusCode = 405;
@@ -882,6 +1406,8 @@ function localRepoPlugin(): Plugin {
           try {
             const payload = JSON.parse(body || '{}') as {
               appId?: string;
+              customBin?: string;
+              customName?: string;
               rootPath?: string;
               nodePath?: string[];
               label?: string;
@@ -894,20 +1420,35 @@ function localRepoPlugin(): Plugin {
               return;
             }
             const baseDir = path.resolve(payload.rootPath);
+            if (!fs.existsSync(baseDir)) {
+              res.statusCode = 400;
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify({ error: `Base folder not found: ${baseDir}` }));
+              return;
+            }
             const openAsFolder = Boolean(payload.openAsFolder);
-            const resolvedTarget =
+            const resolved =
               openAsFolder && (payload.nodePath ?? []).length <= 1
-                ? baseDir
-                : resolveNodeDiskPath(payload.rootPath, payload.nodePath ?? [], payload.label ?? '');
+                ? { target: baseDir, isFallback: false }
+                : resolveNodeDiskPathOrAncestor(payload.rootPath, payload.nodePath ?? [], payload.label ?? '');
             const appName = openWithApp(
               payload.appId ?? 'default',
-              resolvedTarget,
+              resolved.target,
               baseDir,
-              openAsFolder
+              openAsFolder,
+              payload.customBin,
+              payload.customName
             );
             res.statusCode = 200;
             res.setHeader('Content-Type', 'application/json');
-            res.end(JSON.stringify({ ok: true, opened: resolvedTarget, app: appName }));
+            res.end(
+              JSON.stringify({
+                ok: true,
+                opened: resolved.target,
+                isFallback: resolved.isFallback,
+                app: appName,
+              })
+            );
           } catch (err) {
             res.statusCode = 400;
             res.setHeader('Content-Type', 'application/json');

@@ -148,7 +148,7 @@ def detect_installed_apps() -> list[dict]:
                 matches = sorted(glob.glob(expanded))
                 if matches:
                     return matches[-1]
-            elif Path(expanded).is_file():
+            elif Path(expanded).exists():
                 return expanded
             else:
                 found = shutil.which(expanded)
@@ -156,50 +156,141 @@ def detect_installed_apps() -> list[dict]:
                     return found
         return None
 
-    agy = first_existing([
-        r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe",
-        "agy",
-        "/Applications/Antigravity.app",
-    ])
-    if agy:
-        apps.append({"id": "antigravity", "name": "Antigravity", "kind": "ide", "bin": agy})
+    specs = [
+        ("vscode", "VS Code", "ide", [
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
+            r"%ProgramFiles%\Microsoft VS Code\Code.exe",
+            "/Applications/Visual Studio Code.app",
+            "code",
+        ]),
+        ("vscode-insiders", "VS Code Insiders", "ide", [
+            r"%LOCALAPPDATA%\Programs\Microsoft VS Code Insiders\Code - Insiders.exe",
+            r"%ProgramFiles%\Microsoft VS Code Insiders\Code - Insiders.exe",
+            "/Applications/Visual Studio Code - Insiders.app",
+            "code-insiders",
+        ]),
+        ("vscodium", "VSCodium", "ide", [
+            r"%LOCALAPPDATA%\Programs\VSCodium\VSCodium.exe",
+            r"%ProgramFiles%\VSCodium\VSCodium.exe",
+            "/Applications/VSCodium.app",
+            "codium",
+        ]),
+        ("cursor", "Cursor", "ide", [
+            r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe",
+            r"%ProgramFiles%\Cursor\Cursor.exe",
+            "/Applications/Cursor.app",
+            "cursor",
+        ]),
+        ("windsurf", "Windsurf", "ide", [
+            r"%LOCALAPPDATA%\Programs\Windsurf\Windsurf.exe",
+            r"%ProgramFiles%\Windsurf\Windsurf.exe",
+            "/Applications/Windsurf.app",
+            "windsurf",
+        ]),
+        ("trae", "Trae", "ide", [
+            r"%LOCALAPPDATA%\Programs\Trae\Trae.exe",
+            r"%ProgramFiles%\Trae\Trae.exe",
+            "/Applications/Trae.app",
+            "trae",
+        ]),
+        ("zed", "Zed", "ide", [
+            r"%LOCALAPPDATA%\Programs\Zed\Zed.exe",
+            r"%LOCALAPPDATA%\Zed\Zed.exe",
+            "/Applications/Zed.app",
+            "zed",
+        ]),
+        ("antigravity", "Antigravity", "ide", [
+            r"%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe",
+            "/Applications/Antigravity.app",
+            "agy",
+        ]),
+        ("sublime", "Sublime Text", "ide", [
+            r"%ProgramFiles%\Sublime Text\subl.exe",
+            r"%ProgramFiles%\Sublime Text 3\subl.exe",
+            "/Applications/Sublime Text.app",
+            "subl",
+        ]),
+        ("notepadpp", "Notepad++", "ide", [
+            r"%ProgramFiles%\Notepad++\notepad++.exe",
+            r"%ProgramFiles(x86)%\Notepad++\notepad++.exe",
+            "notepad++",
+        ]),
+        ("pycharm", "PyCharm", "ide", [
+            r"%ProgramFiles%\JetBrains\PyCharm*\bin\pycharm64.exe",
+            r"%LOCALAPPDATA%\Programs\PyCharm*\bin\pycharm64.exe",
+            "/Applications/PyCharm.app",
+            "pycharm64",
+            "pycharm",
+        ]),
+        ("webstorm", "WebStorm", "ide", [
+            r"%ProgramFiles%\JetBrains\WebStorm*\bin\webstorm64.exe",
+            r"%LOCALAPPDATA%\Programs\WebStorm*\bin\webstorm64.exe",
+            "/Applications/WebStorm.app",
+            "webstorm64",
+            "webstorm",
+        ]),
+        ("idea", "IntelliJ IDEA", "ide", [
+            r"%ProgramFiles%\JetBrains\IntelliJ IDEA*\bin\idea64.exe",
+            r"%LOCALAPPDATA%\Programs\IntelliJ IDEA*\bin\idea64.exe",
+            "/Applications/IntelliJ IDEA.app",
+            "idea64",
+            "idea",
+        ]),
+        ("goland", "GoLand", "ide", [
+            r"%ProgramFiles%\JetBrains\GoLand*\bin\goland64.exe",
+            r"%LOCALAPPDATA%\Programs\GoLand*\bin\goland64.exe",
+            "/Applications/GoLand.app",
+            "goland64",
+            "goland",
+        ]),
+        ("rider", "Rider", "ide", [
+            r"%ProgramFiles%\JetBrains\JetBrains Rider*\bin\rider64.exe",
+            r"%LOCALAPPDATA%\Programs\Rider*\bin\rider64.exe",
+            "/Applications/Rider.app",
+            "rider64",
+            "rider",
+        ]),
+        ("clion", "CLion", "ide", [
+            r"%ProgramFiles%\JetBrains\CLion*\bin\clion64.exe",
+            r"%LOCALAPPDATA%\Programs\CLion*\bin\clion64.exe",
+            "/Applications/CLion.app",
+            "clion64",
+            "clion",
+        ]),
+        ("phpstorm", "PhpStorm", "ide", [
+            r"%ProgramFiles%\JetBrains\PhpStorm*\bin\phpstorm64.exe",
+            r"%LOCALAPPDATA%\Programs\PhpStorm*\bin\phpstorm64.exe",
+            "/Applications/PhpStorm.app",
+            "phpstorm64",
+            "phpstorm",
+        ]),
+        ("android-studio", "Android Studio", "ide", [
+            r"%ProgramFiles%\Android\Android Studio\bin\studio64.exe",
+            r"%LOCALAPPDATA%\Programs\Android Studio\bin\studio64.exe",
+            "/Applications/Android Studio.app",
+            "studio64",
+        ]),
+        ("obsidian", "Obsidian", "notes", [
+            r"%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe",
+            r"%LOCALAPPDATA%\Obsidian\Obsidian.exe",
+            "/Applications/Obsidian.app",
+            "obsidian",
+        ]),
+    ]
 
-    vscode = first_existing([
-        r"%LOCALAPPDATA%\Programs\Microsoft VS Code\Code.exe",
-        r"%ProgramFiles%\Microsoft VS Code\Code.exe",
-        "code",
-        "/Applications/Visual Studio Code.app",
-    ])
-    if vscode:
-        apps.append({"id": "vscode", "name": "VS Code", "kind": "ide", "bin": vscode})
+    for app_id, app_name, kind, cands in specs:
+        found = first_existing(cands)
+        if found:
+            apps.append({"id": app_id, "name": app_name, "kind": kind, "bin": found})
 
-    cursor = first_existing([
-        r"%LOCALAPPDATA%\Programs\cursor\Cursor.exe",
-        "cursor",
-        "/Applications/Cursor.app",
-    ])
-    if cursor:
-        apps.append({"id": "cursor", "name": "Cursor", "kind": "ide", "bin": cursor})
-
-    pycharm = first_existing([
-        r"%ProgramFiles%\JetBrains\PyCharm*\bin\pycharm64.exe",
-        "pycharm64",
-        "pycharm",
-    ])
-    if pycharm:
-        apps.append({"id": "pycharm", "name": "PyCharm", "kind": "ide", "bin": pycharm})
-
-    obsidian = first_existing([
-        r"%LOCALAPPDATA%\Programs\Obsidian\Obsidian.exe",
-        r"%LOCALAPPDATA%\Obsidian\Obsidian.exe",
-        "obsidian",
-        "/Applications/Obsidian.app",
-    ])
-    if obsidian:
-        apps.append({"id": "obsidian", "name": "Obsidian", "kind": "notes", "bin": obsidian})
-
+    wt_exe = shutil.which("wt") if os.name == "nt" else None
+    apps.append({
+        "id": "terminal",
+        "name": "Windows Terminal" if wt_exe else "Terminal",
+        "kind": "terminal",
+        "bin": wt_exe or "terminal",
+    })
     apps.append({"id": "explorer", "name": "File Explorer", "kind": "system", "bin": "explorer"})
-    apps.append({"id": "terminal", "name": "Terminal", "kind": "terminal", "bin": "terminal"})
     apps.append({"id": "default", "name": "Default App", "kind": "system", "bin": "default"})
     return apps
 
@@ -414,53 +505,112 @@ def auto_detect_root(root_label: str, sample_paths: list[list[str]]) -> str | No
     return None
 
 
-def open_with_installed_app(
-    app_id: str,
-    target: Path,
-    base_dir: Path | None = None,
-    force_folder: bool = False,
-) -> str:
+VSCODE_FAMILY_IDS = {
+    "vscode",
+    "vscode-insiders",
+    "vscodium",
+    "cursor",
+    "windsurf",
+    "trae",
+    "antigravity",
+}
+JETBRAINS_AND_ZED_IDS = {
+    "zed",
+    "pycharm",
+    "webstorm",
+    "idea",
+    "goland",
+    "rider",
+    "clion",
+    "phpstorm",
+    "android-studio",
+}
+
+
+def resolve_node_disk_path_or_ancestor(
+    root_path: str, node_path: list[str], label: str
+) -> tuple[Path, bool]:
+    try:
+        return resolve_node_disk_path(root_path, node_path, label), False
+    except ValueError:
+        base, intended = compute_intended_disk_path(root_path, node_path)
+        cursor = intended.parent
+        while cursor != cursor.parent and len(str(cursor)) >= len(str(base)):
+            if cursor.exists():
+                return cursor, True
+            cursor = cursor.parent
+        return base, True
+
+
+def _spawn_detached(args: list[str], cwd: Path) -> None:
     flags = (
         getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if os.name == "nt"
         else 0
     )
+    exe = args[0]
+    if sys.platform == "darwin" and exe.endswith(".app"):
+        subprocess.Popen(["open", "-a", exe, *args[1:]], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return
+    launch_args = ["cmd.exe", "/c", *args] if (os.name == "nt" and exe.lower().endswith((".cmd", ".bat"))) else args
+    subprocess.Popen(
+        launch_args,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+        close_fds=True,
+    )
+
+
+def open_with_installed_app(
+    app_id: str,
+    target: Path,
+    base_dir: Path | None = None,
+    force_folder: bool = False,
+    custom_bin: str | None = None,
+    custom_name: str | None = None,
+) -> str:
     apps = {a["id"]: a for a in detect_installed_apps()}
     folder = target if target.is_dir() else (base_dir if force_folder and base_dir else target.parent)
+    workspace_dir = base_dir if (base_dir and base_dir.is_dir()) else folder
 
-    if app_id in ("vscode", "cursor", "antigravity", "pycharm"):
+    if custom_bin:
+        resolved_bin = Path(custom_bin).expanduser().resolve()
+        if not resolved_bin.is_file():
+            raise ValueError(f"Custom application not found: {resolved_bin}")
+        open_item = folder if force_folder else target
+        _spawn_detached([str(resolved_bin), str(open_item)], folder)
+        return custom_name or resolved_bin.stem
+
+    if app_id in VSCODE_FAMILY_IDS or app_id in JETBRAINS_AND_ZED_IDS or app_id in ("sublime", "notepadpp"):
         info = apps.get(app_id)
         if not info:
             raise ValueError(f"Application '{app_id}' is not installed or not found.")
         exe = info["bin"]
-        # Always open as an IDE folder workspace; if a file was targeted, open project/parent folder + focus the file
-        if force_folder or target.is_dir():
-            open_target = folder
-            args = [exe, str(open_target)] if app_id == "pycharm" else [exe, "--new-window", str(open_target)]
+        if app_id == "notepadpp":
+            args = [exe, str(folder if force_folder else target)]
+        elif force_folder or target.is_dir():
+            if app_id in VSCODE_FAMILY_IDS:
+                args = [exe, "--new-window", str(folder)]
+            elif app_id == "sublime":
+                args = [exe, "-n", str(folder)]
+            else:
+                args = [exe, str(folder)]
         else:
-            workspace_dir = base_dir if (base_dir and base_dir.is_dir()) else target.parent
-            args = (
-                [exe, str(target)]
-                if app_id == "pycharm"
-                else [exe, "--new-window", str(workspace_dir), str(target)]
-            )
-
-        if sys.platform == "darwin" and exe.endswith(".app"):
-            subprocess.Popen(["open", "-a", exe, str(folder)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            subprocess.Popen(
-                args,
-                cwd=str(folder),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=flags,
-                close_fds=True,
-            )
+            if app_id in VSCODE_FAMILY_IDS:
+                args = [exe, "--new-window", str(workspace_dir), str(target)]
+            elif app_id == "sublime":
+                args = [exe, "-n", str(workspace_dir), str(target)]
+            else:
+                args = [exe, str(workspace_dir), str(target)]
+        _spawn_detached(args, folder)
         return info["name"]
 
     if app_id == "obsidian":
-        uri = f"obsidian://open?path={urllib.parse.quote(str(target))}"
+        open_item = folder if force_folder else target
+        uri = f"obsidian://open?path={urllib.parse.quote(str(open_item))}"
         if os.name == "nt":
             os.startfile(uri)  # type: ignore[attr-defined]
         else:
@@ -469,16 +619,28 @@ def open_with_installed_app(
 
     if app_id == "explorer":
         if os.name == "nt":
-            args = ["explorer.exe", f"/select,{target}"] if (target.is_file() and not force_folder) else ["explorer.exe", str(folder)]
-            subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+            if target.is_file() and not force_folder:
+                subprocess.Popen(f'explorer.exe /select,"{target}"', close_fds=True)
+            else:
+                subprocess.Popen(["explorer.exe", str(folder)], close_fds=True)
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(target)])
+            subprocess.Popen(["open", "-R", str(target)] if (target.is_file() and not force_folder) else ["open", str(folder)])
         else:
             subprocess.Popen(["xdg-open", str(folder)])
         return "File Explorer"
 
     if app_id == "terminal":
+        term_info = apps.get("terminal", {})
         if os.name == "nt":
+            wt_bin = term_info.get("bin", "")
+            if wt_bin and wt_bin != "terminal" and (Path(wt_bin).exists() or shutil.which("wt")):
+                subprocess.Popen(
+                    ["cmd.exe", "/c", "start", "", "wt.exe", "-d", str(folder)],
+                    cwd=str(folder),
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    close_fds=True,
+                )
+                return term_info.get("name", "Windows Terminal")
             ps_exe = (
                 shutil.which("powershell.exe")
                 or shutil.which("pwsh.exe")
@@ -487,12 +649,10 @@ def open_with_installed_app(
             term_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010) | getattr(
                 subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200
             )
+            # Do NOT redirect stdin/stdout/stderr to DEVNULL: PowerShell -NoExit exits immediately on EOF stdin
             subprocess.Popen(
                 [ps_exe, "-NoExit"],
                 cwd=str(folder),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
                 creationflags=term_flags,
                 close_fds=True,
             )
@@ -500,7 +660,7 @@ def open_with_installed_app(
             subprocess.Popen(["open", "-a", "Terminal", str(folder)])
         else:
             subprocess.Popen(["x-terminal-emulator", "--working-directory", str(folder)])
-        return "Terminal"
+        return term_info.get("name", "Terminal")
 
     if app_id == "default":
         open_item = folder if force_folder else target
@@ -601,6 +761,27 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
             except Exception as exc:
                 self._send_json(500, {"error": str(exc)})
             return
+        if self.path == "/api/pick-app":
+            try:
+                import tkinter as tk
+                from tkinter import filedialog
+
+                root = tk.Tk()
+                root.withdraw()
+                root.attributes("-topmost", True)
+                filetypes = (
+                    [("Applications", "*.exe *.cmd *.bat *.lnk"), ("All Files", "*.*")]
+                    if os.name == "nt"
+                    else [("All Files", "*")]
+                )
+                chosen = filedialog.askopenfilename(title="Select Application to Open With", filetypes=filetypes)
+                root.destroy()
+                clean = (chosen or "").strip()
+                name = Path(clean).stem if clean else ""
+                self._send_json(200, {"path": clean, "name": name})
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
+            return
         try:
             super().do_GET()
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
@@ -629,19 +810,24 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 root_path = data.get("rootPath", "")
                 node_path = data.get("nodePath", [])
                 if not root_path:
-                    self._send_json(200, {"exists": False, "resolvedPath": ""})
+                    self._send_json(200, {"exists": False, "rootExists": True, "resolvedPath": ""})
+                    return
+                base = Path(root_path).expanduser().resolve()
+                if not base.exists() or not base.is_dir():
+                    self._send_json(200, {"exists": False, "rootExists": False, "resolvedPath": ""})
                     return
                 _, intended = compute_intended_disk_path(root_path, node_path)
                 self._send_json(
                     200,
                     {
                         "exists": intended.exists(),
+                        "rootExists": True,
                         "resolvedPath": str(intended),
                         "isDir": intended.is_dir() if intended.exists() else False,
                     },
                 )
             except Exception as exc:
-                self._send_json(400, {"error": str(exc)})
+                self._send_json(400, {"rootExists": True, "error": str(exc)})
             return
         if self.path == "/api/auto-detect-root":
             try:
@@ -672,7 +858,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     if not target.exists():
                         if isinstance(content, str) and content:
-                            target.write_text(content, encoding="utf-8")
+                            target.write_bytes(content.encode("utf-8"))
                         else:
                             target.touch()
                 self._send_json(200, {"ok": True, "created": str(target), "isDir": target.is_dir()})
@@ -723,7 +909,7 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_json(400, {"error": "Cannot overwrite a folder with file content."})
                     return
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(str(content), encoding="utf-8")
+                target.write_bytes(str(content).encode("utf-8"))
                 self._send_json(200, {"ok": True, "path": str(target), "sizeBytes": target.stat().st_size})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
@@ -758,10 +944,10 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                             continue
                         target.parent.mkdir(parents=True, exist_ok=True)
                         if not target.exists():
-                            target.write_text(str(content or ""), encoding="utf-8")
+                            target.write_bytes(str(content or "").encode("utf-8"))
                             created_files += 1
                         elif overwrite or (target.stat().st_size == 0 and content):
-                            target.write_text(str(content or ""), encoding="utf-8")
+                            target.write_bytes(str(content or "").encode("utf-8"))
                             updated_files += 1
                         else:
                             skipped_existing += 1
@@ -860,6 +1046,8 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 body = self.rfile.read(length).decode("utf-8")
                 data = json.loads(body or "{}")
                 app_id = data.get("appId", "default")
+                custom_bin = data.get("customBin")
+                custom_name = data.get("customName")
                 root_path = data.get("rootPath", "")
                 node_path = data.get("nodePath", [])
                 label = data.get("label", "")
@@ -868,18 +1056,22 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                     self._send_json(400, {"error": "No Base Folder linked to this map yet."})
                     return
                 base_dir = Path(root_path).expanduser().resolve()
-                resolved_target = (
-                    base_dir
-                    if open_as_folder and len(node_path) <= 1
-                    else resolve_node_disk_path(root_path, node_path, label)
-                )
+                if not base_dir.exists():
+                    self._send_json(400, {"error": f"Base folder not found: {base_dir}"})
+                    return
+                if open_as_folder and len(node_path) <= 1:
+                    resolved_target, is_fallback = base_dir, False
+                else:
+                    resolved_target, is_fallback = resolve_node_disk_path_or_ancestor(root_path, node_path, label)
                 launched = open_with_installed_app(
                     app_id,
                     resolved_target,
                     base_dir=base_dir,
                     force_folder=open_as_folder,
+                    custom_bin=custom_bin,
+                    custom_name=custom_name,
                 )
-                self._send_json(200, {"ok": True, "opened": str(resolved_target), "app": launched})
+                self._send_json(200, {"ok": True, "opened": str(resolved_target), "isFallback": is_fallback, "app": launched})
             except Exception as exc:
                 self._send_json(400, {"error": str(exc)})
             return

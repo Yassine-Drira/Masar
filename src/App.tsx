@@ -56,13 +56,15 @@ import {
 import { parseTextToGraph } from './parser/universalParser';
 import {
   createMindmapRecord,
+  loadOpenWithPreferences,
   loadWorkspaceLibrary,
   SavedMindmap,
+  saveOpenWithPreferences,
   saveWorkspaceLibrary,
   WorkspaceLibraryState,
 } from './store/workspaceStore';
 import { THEMES } from './themes/palettes';
-import { InputFormat, InstalledApp, MapNode, NodeKind, ThemeId } from './types/graph';
+import { InputFormat, InstalledApp, MapNode, NodeKind, OpenWithPreferences, ThemeId } from './types/graph';
 import { buildScaffoldEntries } from './utils/fileScaffold';
 
 const MAX_HISTORY = 60;
@@ -110,6 +112,9 @@ export function App() {
     { id: 'terminal', name: 'Terminal', kind: 'terminal', bin: 'terminal' },
     { id: 'default', name: 'Default App', kind: 'system', bin: 'default' },
   ]);
+  const [openWithPrefs, setOpenWithPrefs] = useState<OpenWithPreferences>(() =>
+    loadOpenWithPreferences()
+  );
   const [contextMenu, setContextMenu] = useState<{
     nodeId: string;
     x: number;
@@ -172,6 +177,34 @@ export function App() {
     saveWorkspaceLibrary(library);
   }, [library]);
 
+  // Persist user Open With preferences locally
+  useEffect(() => {
+    saveOpenWithPreferences(openWithPrefs);
+  }, [openWithPrefs]);
+
+  const allAvailableApps = useMemo(() => {
+    const seen = new Set<string>();
+    const out: InstalledApp[] = [];
+    for (const app of [...installedApps, ...openWithPrefs.customApps]) {
+      if (seen.has(app.id)) continue;
+      seen.add(app.id);
+      out.push(app);
+    }
+    return out;
+  }, [installedApps, openWithPrefs.customApps]);
+
+  const preferredApp = useMemo(() => {
+    if (openWithPrefs.preferredAppId) {
+      const match = allAvailableApps.find((a) => a.id === openWithPrefs.preferredAppId);
+      if (match) return match;
+    }
+    return (
+      allAvailableApps.find((a) => a.kind === 'ide') ??
+      allAvailableApps[0] ??
+      null
+    );
+  }, [allAvailableApps, openWithPrefs.preferredAppId]);
+
   const text = activeMap.text;
   const format = activeMap.format;
   const layoutMode = activeMap.layoutMode;
@@ -215,8 +248,12 @@ export function App() {
   const handlePickBaseFolder = useCallback(async () => {
     try {
       const resp = await fetch('/api/pick-folder');
-      if (!resp.ok) throw new Error('Folder picker requires local launcher/dev server');
-      const data = (await resp.json()) as { path?: string };
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('application/json')) {
+        throw new Error('Folder picker requires local launcher/dev server');
+      }
+      const data = (await resp.json()) as { path?: string; error?: string };
+      if (data.error) throw new Error(data.error);
       if (data.path) {
         dismissedAutoDetect.current.delete(activeMap.id);
         updateActiveMap({ rootPath: data.path });
@@ -279,35 +316,53 @@ export function App() {
   }, [activeMap.id, activeMap.rootPath, graph.nodes, graph.rootIds, handleAutoDetectBaseFolder, selectedId]);
 
   const handleOpenWith = useCallback(
-    async (appId: string, nodeId: string, openAsFolder = false) => {
+    async (appId: string, nodeId: string, openAsFolder = false, explicitApp?: InstalledApp) => {
       const node = graph.nodes[nodeId];
       if (!node) return;
       if (!activeMap.rootPath) {
         showToast('Link a Base Folder first (in Inspector -> Open With -> Link Folder)', true);
         return;
       }
+      const resolvedApp = explicitApp ?? allAvailableApps.find((a) => a.id === appId);
       try {
         const resp = await fetch('/api/open-with', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             appId,
+            customBin: resolvedApp?.isCustom ? resolvedApp.bin : undefined,
+            customName: resolvedApp?.isCustom ? resolvedApp.name : undefined,
             rootPath: activeMap.rootPath,
             nodePath: node.path,
             label: node.label,
             openAsFolder,
           }),
         });
-        const data = (await resp.json()) as { ok?: boolean; app?: string; error?: string };
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('Local server API unavailable — run local launcher/dev server to open apps');
+        }
+        const data = (await resp.json()) as {
+          ok?: boolean;
+          app?: string;
+          opened?: string;
+          isFallback?: boolean;
+          error?: string;
+        };
         if (!resp.ok || !data.ok) {
           throw new Error(data.error || 'Could not launch application');
         }
-        showToast(`Opened "${node.label}" in ${data.app}`);
+        const targetDisplay = data.opened || node.label;
+        showToast(
+          data.isFallback
+            ? `Opened nearest folder "${targetDisplay}" in ${data.app}`
+            : `Opened "${targetDisplay}" in ${data.app}`
+        );
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Open failed';
         if (msg.toLowerCase().includes('failed to fetch')) {
           showToast(
-            'Local launcher offline on 127.0.1.79:4179 — reopen the Masar shortcut to launch Terminal/IDE',
+            'Local launcher offline — start the local server or launcher to open external apps',
             true
           );
         } else {
@@ -315,13 +370,75 @@ export function App() {
         }
       }
     },
-    [activeMap.rootPath, graph.nodes, showToast]
+    [activeMap.rootPath, allAvailableApps, graph.nodes, showToast]
   );
+
+  const handleSelectPreferredApp = useCallback(
+    (appId: string, openNodeId?: string, openAsFolder = false) => {
+      setOpenWithPrefs((prev) => ({ ...prev, preferredAppId: appId }));
+      if (openNodeId) {
+        void handleOpenWith(appId, openNodeId, openAsFolder);
+      }
+    },
+    [handleOpenWith]
+  );
+
+  const handlePickCustomApp = useCallback(
+    async (openNodeId?: string, openAsFolder = false) => {
+      try {
+        const resp = await fetch('/api/pick-app');
+        const contentType = resp.headers.get('content-type') || '';
+        if (!resp.ok || !contentType.includes('application/json')) {
+          throw new Error('App picker requires local launcher/dev server');
+        }
+        const data = (await resp.json()) as { path?: string; name?: string; error?: string };
+        if (data.error) throw new Error(data.error);
+        if (!data.path) return;
+        const binPath = data.path.trim();
+        const existing = openWithPrefs.customApps.find(
+          (a) => a.bin.toLowerCase() === binPath.toLowerCase()
+        );
+        const appRecord: InstalledApp = existing ?? {
+          id: `custom_${Date.now().toString(36)}`,
+          name: data.name?.trim() || binPath.split(/[\\/]/).pop() || 'Custom App',
+          kind: 'custom',
+          bin: binPath,
+          isCustom: true,
+        };
+        setOpenWithPrefs((prev) => ({
+          ...prev,
+          preferredAppId: appRecord.id,
+          customApps: existing ? prev.customApps : [...prev.customApps, appRecord],
+        }));
+        showToast(`Selected "${appRecord.name}" as Open With app`);
+        if (openNodeId) {
+          void handleOpenWith(appRecord.id, openNodeId, openAsFolder, appRecord);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not pick application', true);
+      }
+    },
+    [handleOpenWith, openWithPrefs.customApps, showToast]
+  );
+
+  const handleRemoveCustomApp = useCallback((appId: string) => {
+    setOpenWithPrefs((prev) => ({
+      ...prev,
+      preferredAppId: prev.preferredAppId === appId ? '' : prev.preferredAppId,
+      customApps: prev.customApps.filter((a) => a.id !== appId),
+    }));
+  }, []);
 
   const handleCreateOnDisk = useCallback(
     async (nodeId: string): Promise<boolean> => {
       const node = graph.nodes[nodeId];
       if (!node || !activeMap.rootPath) return false;
+      const effectiveKind =
+        node.kind === 'folder' || node.kind === 'root' || node.childrenIds.length > 0
+          ? 'folder'
+          : node.kind;
+      const draft =
+        effectiveKind === 'folder' ? undefined : activeMap.fileDrafts?.[node.path.join('/')];
       try {
         const resp = await fetch('/api/create-on-disk', {
           method: 'POST',
@@ -329,13 +446,19 @@ export function App() {
           body: JSON.stringify({
             rootPath: activeMap.rootPath,
             nodePath: node.path,
-            kind: node.kind,
+            kind: effectiveKind,
+            content: draft,
           }),
         });
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          throw new Error('Local server API unavailable — run local launcher/dev server to write to disk');
+        }
         const data = (await resp.json()) as { ok?: boolean; created?: string; error?: string };
         if (!resp.ok || !data.ok) {
           throw new Error(data.error || 'Could not create on disk');
         }
+        setDiskRefreshTick((t) => t + 1);
         showToast(`Created on disk: ${data.created}`);
         return true;
       } catch (err) {
@@ -343,7 +466,7 @@ export function App() {
         return false;
       }
     },
-    [activeMap.rootPath, graph.nodes, showToast]
+    [activeMap.fileDrafts, activeMap.rootPath, graph.nodes, showToast]
   );
 
   const handleSaveDraft = useCallback(
@@ -386,6 +509,10 @@ export function App() {
             content,
           }),
         });
+        const contentType = resp.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          return { ok: false, error: 'Local server API unavailable — saved as virtual draft only' };
+        }
         const data = (await resp.json()) as { ok?: boolean; path?: string; error?: string };
         if (!resp.ok || !data.ok) {
           return { ok: false, error: data.error || 'Could not write file' };
@@ -444,6 +571,10 @@ export function App() {
           entries,
         }),
       });
+      const contentType = resp.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('Local server API unavailable — run local launcher/dev server to scaffold');
+      }
       const data = (await resp.json()) as {
         ok?: boolean;
         createdDirs?: number;
@@ -1083,11 +1214,8 @@ export function App() {
           </button>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, paddingRight: 4 }}>
-            <BrandLogo size={28} />
-            <div>
-              <div style={{ fontSize: 13.5, fontWeight: 700, lineHeight: 1.1, letterSpacing: '-0.02em' }}>Masar</div>
-              <div style={{ fontSize: 9.5, color: theme.textMuted }}>Open-Source Graph Studio</div>
-            </div>
+            <BrandLogo size={26} />
+            <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.1, letterSpacing: '-0.02em' }}>Masar</div>
           </div>
 
           {/* Mindmap Library Trigger Pill */}
@@ -1126,11 +1254,11 @@ export function App() {
           <button
             type="button"
             onClick={() => setRepoModalOpen(true)}
-            title="Analyze local repository architecture (GitDiagram + Graphify)"
+            title="Analyze a local repository folder"
             style={btnStyle(false, '#34d399')}
           >
             <FolderGit2 size={14} style={{ color: '#34d399' }} />
-            <span>Repo AI</span>
+            <span>Scan Repo</span>
           </button>
 
           <button
@@ -1609,63 +1737,44 @@ export function App() {
                   <div style={{ padding: '4px 8px 2px', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', color: theme.textMuted }}>
                     Open With
                   </div>
-                  {installedApps.some((a) => a.id === 'antigravity') && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const n = graph.nodes[contextMenu.nodeId];
-                        const folderTargetId =
-                          n.kind === 'folder' || n.kind === 'root'
-                            ? contextMenu.nodeId
-                            : (n.parentId ?? graph.rootIds[0]);
-                        handleOpenWith('antigravity', folderTargetId, true);
-                        setContextMenu(null);
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 7,
-                        padding: '5px 8px',
-                        borderRadius: 7,
-                        border: 'none',
-                        backgroundColor: 'rgba(56, 189, 248, 0.12)',
-                        color: '#38bdf8',
-                        fontSize: 11.8,
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <FolderOpen size={12} />
-                      <span>Open Folder in Antigravity IDE</span>
-                    </button>
-                  )}
-                  {installedApps.map((app) => (
-                    <button
-                      key={app.id}
-                      type="button"
-                      onClick={() => {
-                        handleOpenWith(app.id, contextMenu.nodeId);
-                        setContextMenu(null);
-                      }}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 7,
-                        padding: '5px 8px',
-                        borderRadius: 7,
-                        border: 'none',
-                        backgroundColor: 'transparent',
-                        color: theme.textPrimary,
-                        fontSize: 12,
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                      }}
-                    >
-                      <ExternalLink size={12} style={{ color: '#22d3ee' }} />
-                      <span>{app.name}</span>
-                    </button>
-                  ))}
+                  {allAvailableApps.map((app) => {
+                    const isPreferred = preferredApp?.id === app.id;
+                    return (
+                      <button
+                        key={app.id}
+                        type="button"
+                        onClick={() => {
+                          handleSelectPreferredApp(app.id, contextMenu.nodeId, openWithPrefs.openTargetScope === 'root');
+                          setContextMenu(null);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 7,
+                          padding: '5px 8px',
+                          borderRadius: 7,
+                          border: 'none',
+                          backgroundColor: isPreferred ? 'rgba(56, 189, 248, 0.12)' : 'transparent',
+                          color: isPreferred ? '#38bdf8' : theme.textPrimary,
+                          fontSize: 12,
+                          fontWeight: isPreferred ? 700 : 500,
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                          <ExternalLink size={12} style={{ color: isPreferred ? '#38bdf8' : '#22d3ee', flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {app.name}
+                          </span>
+                        </span>
+                        {isPreferred && (
+                          <span style={{ fontSize: 9.5, color: '#38bdf8', flexShrink: 0 }}>Default</span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </>
               ) : (
                 <button
@@ -2222,10 +2331,18 @@ export function App() {
             onPromote={handlePromote}
             onDemote={handleDemote}
             onDuplicate={handleDuplicate}
-            installedApps={installedApps}
+            installedApps={allAvailableApps}
+            preferredApp={preferredApp}
+            openTargetScope={openWithPrefs.openTargetScope}
+            onSelectPreferredApp={handleSelectPreferredApp}
+            onSetOpenTargetScope={(scope) =>
+              setOpenWithPrefs((prev) => ({ ...prev, openTargetScope: scope }))
+            }
+            onPickCustomApp={handlePickCustomApp}
+            onRemoveCustomApp={handleRemoveCustomApp}
             baseFolder={activeMap.rootPath}
             onSetBaseFolder={(folder) => {
-              const trimmed = folder.trim() || undefined;
+              const trimmed = folder.trim().replace(/^["']+|["']+$/g, '').trim() || undefined;
               if (!trimmed) {
                 dismissedAutoDetect.current.add(activeMap.id);
               } else {

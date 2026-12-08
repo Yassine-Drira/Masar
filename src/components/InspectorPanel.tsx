@@ -7,6 +7,7 @@ import {
   ArrowUp,
   ArrowUpRight,
   Check,
+  ChevronDown,
   Copy,
   CopyPlus,
   ExternalLink,
@@ -47,6 +48,12 @@ interface InspectorPanelProps {
   onDemote: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
   installedApps: InstalledApp[];
+  preferredApp: InstalledApp | null;
+  openTargetScope: 'context' | 'root';
+  onSelectPreferredApp: (appId: string, openTargetNodeId?: string, openAsFolder?: boolean) => void;
+  onSetOpenTargetScope: (scope: 'context' | 'root') => void;
+  onPickCustomApp: (openTargetNodeId?: string, openAsFolder?: boolean) => Promise<void>;
+  onRemoveCustomApp: (appId: string) => void;
   baseFolder?: string;
   onSetBaseFolder: (folder: string) => void;
   onPickBaseFolder: () => void;
@@ -84,6 +91,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDemote,
   onDuplicate,
   installedApps,
+  preferredApp,
+  openTargetScope,
+  onSelectPreferredApp,
+  onSetOpenTargetScope,
+  onPickCustomApp,
+  onRemoveCustomApp,
   baseFolder,
   onSetBaseFolder,
   onPickBaseFolder,
@@ -119,9 +132,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [diskStatus, setDiskStatus] = useState<{
     checked: boolean;
     exists: boolean;
+    rootExists: boolean;
     resolvedPath: string;
-  }>({ checked: false, exists: false, resolvedPath: '' });
+    error?: string;
+  }>({ checked: false, exists: false, rootExists: true, resolvedPath: '' });
   const [creatingDisk, setCreatingDisk] = useState(false);
+  const [folderPathDraft, setFolderPathDraft] = useState('');
+  const [copiedPath, setCopiedPath] = useState(false);
+  const [appPickerOpen, setAppPickerOpen] = useState(false);
 
   useEffect(() => {
     if (node) {
@@ -135,12 +153,27 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
       setAttachQuery('');
       setAttachOpen(false);
       setConfirmAction(null);
+      setCopiedPath(false);
+      setAppPickerOpen(false);
     }
   }, [nodeId, node?.label, node?.note]);
 
   useEffect(() => {
+    if (!appPickerOpen) return;
+    const close = () => setAppPickerOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [appPickerOpen]);
+
+  useEffect(() => {
+    if (!baseFolder) {
+      setFolderPathDraft('');
+    }
+  }, [baseFolder]);
+
+  useEffect(() => {
     if (!node || !baseFolder) {
-      setDiskStatus({ checked: false, exists: false, resolvedPath: '' });
+      setDiskStatus({ checked: false, exists: false, rootExists: true, resolvedPath: '' });
       return;
     }
     let cancelled = false;
@@ -153,18 +186,43 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         label: node.label,
       }),
     })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { exists?: boolean; resolvedPath?: string } | null) => {
-        if (!cancelled && data) {
+      .then(async (r) => {
+        const contentType = r.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          if (!cancelled) {
+            setDiskStatus({ checked: false, exists: false, rootExists: true, resolvedPath: '' });
+          }
+          return;
+        }
+        const data = (await r.json().catch(() => null)) as {
+          exists?: boolean;
+          rootExists?: boolean;
+          resolvedPath?: string;
+          error?: string;
+        } | null;
+        if (cancelled) return;
+        if (!r.ok || !data) {
           setDiskStatus({
             checked: true,
-            exists: Boolean(data.exists),
-            resolvedPath: data.resolvedPath ?? '',
+            exists: false,
+            rootExists: data?.rootExists ?? false,
+            resolvedPath: '',
+            error: data?.error || 'Path check failed',
           });
+          return;
         }
+        setDiskStatus({
+          checked: true,
+          exists: Boolean(data.exists),
+          rootExists: data.rootExists ?? true,
+          resolvedPath: data.resolvedPath ?? '',
+          error: data.error,
+        });
       })
       .catch(() => {
-        if (!cancelled) setDiskStatus({ checked: false, exists: false, resolvedPath: '' });
+        if (!cancelled) {
+          setDiskStatus({ checked: false, exists: false, rootExists: true, resolvedPath: '' });
+        }
       });
     return () => {
       cancelled = true;
@@ -218,24 +276,6 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return results;
   }, [graph.nodes, graph.orderedNodeIds, linkDropdownOpen, linkQuery, node, nodeId]);
 
-  if (!node) return null;
-
-  const palette = theme.branches[node.branchColor];
-  const fullPath = node.path.join('/');
-  const descendantCount = graph.subtreeCounts[nodeId] ?? node.childrenIds.length;
-
-  // Smart tree boundary checks
-  const parent = node.parentId ? graph.nodes[node.parentId] : null;
-  const siblings = parent ? parent.childrenIds : [];
-  const siblingIdx = siblings.indexOf(nodeId);
-  const canMoveUp = Boolean(parent && siblingIdx > 0);
-  const canMoveDown = Boolean(parent && siblingIdx >= 0 && siblingIdx < siblings.length - 1);
-  const canPromote = Boolean(parent && node.depth > 1);
-  const canDemote = Boolean(parent && siblingIdx > 0);
-
-  const outgoingLinks = graph.crossLinks.filter((l) => l.sourceId === nodeId);
-  const incomingLinks = graph.crossLinks.filter((l) => l.targetId === nodeId);
-
   const attachCandidates = useMemo(() => {
     if (!attachOpen || !node) return [];
     const descendants = new Set<string>([nodeId]);
@@ -259,6 +299,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     }
     return out;
   }, [attachOpen, attachQuery, graph.nodes, graph.orderedNodeIds, node, nodeId]);
+
+  if (!node) return null;
+
+  const palette = theme.branches[node.branchColor];
+  const fullPath = node.path.join('/');
+  const descendantCount = graph.subtreeCounts[nodeId] ?? node.childrenIds.length;
+
+  // Smart tree boundary checks
+  const parent = node.parentId ? graph.nodes[node.parentId] : null;
+  const siblings = parent ? parent.childrenIds : [];
+  const siblingIdx = siblings.indexOf(nodeId);
+  const canMoveUp = Boolean(parent && siblingIdx > 0);
+  const canMoveDown = Boolean(parent && siblingIdx >= 0 && siblingIdx < siblings.length - 1);
+  const canPromote = Boolean(parent && node.depth > 1);
+  const canDemote = Boolean(parent && siblingIdx > 0);
+
+  const outgoingLinks = graph.crossLinks.filter((l) => l.sourceId === nodeId);
+  const incomingLinks = graph.crossLinks.filter((l) => l.targetId === nodeId);
 
   const noteDirty = noteDraft.replace(/\s*\r?\n\s*/g, ' · ').trim() !== (node.note ?? '');
   const sanitizedTitleDraft = sanitizeNodeLabel(labelDraft);
@@ -284,7 +342,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     : quickSanitized;
 
   const copyPath = () => {
-    navigator.clipboard?.writeText(diskStatus.resolvedPath || fullPath).catch(() => {});
+    navigator.clipboard?.writeText(diskStatus.resolvedPath || fullPath).then(() => {
+      setCopiedPath(true);
+      window.setTimeout(() => setCopiedPath(false), 1500);
+    }).catch(() => {});
+  };
+
+  const commitBaseFolderDraft = (raw: string) => {
+    const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
+    if (cleaned) {
+      onSetBaseFolder(cleaned);
+    }
   };
 
   const commitLabel = () => {
@@ -848,14 +916,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     fontSize: 9.5,
                     padding: '1px 5px',
                     borderRadius: 4,
-                    backgroundColor: diskStatus.exists
-                      ? 'rgba(52, 211, 153, 0.14)'
-                      : 'rgba(251, 191, 36, 0.14)',
-                    color: diskStatus.exists ? '#34d399' : '#fbbf24',
+                    backgroundColor: !diskStatus.rootExists
+                      ? 'rgba(244, 63, 94, 0.16)'
+                      : diskStatus.exists
+                        ? 'rgba(52, 211, 153, 0.14)'
+                        : 'rgba(251, 191, 36, 0.14)',
+                    color: !diskStatus.rootExists
+                      ? '#fb7185'
+                      : diskStatus.exists
+                        ? '#34d399'
+                        : '#fbbf24',
                     textTransform: 'none',
                   }}
                 >
-                  {diskStatus.exists ? 'On Disk' : 'Virtual'}
+                  {!diskStatus.rootExists
+                    ? 'Missing Root'
+                    : diskStatus.exists
+                      ? 'On Disk'
+                      : 'Virtual'}
                 </span>
               )}
             </span>
@@ -924,17 +1002,65 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
 
           {!baseFolder ? (
-            <input
-              value=""
-              onChange={(e) => onSetBaseFolder(e.target.value)}
-              placeholder="Paste Base Folder path (e.g. C:\Projects\MyApp)..."
-              style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
-            />
+            <div style={{ display: 'flex', gap: 5 }}>
+              <input
+                value={folderPathDraft}
+                onChange={(e) => setFolderPathDraft(e.target.value)}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData.getData('text');
+                  if (pasted && (/^[a-zA-Z]:[\\/]/.test(pasted.trim().replace(/^["']+|["']+$/g, '')) || pasted.trim().startsWith('/'))) {
+                    e.preventDefault();
+                    commitBaseFolderDraft(pasted);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitBaseFolderDraft(folderPathDraft);
+                  }
+                }}
+                placeholder="Paste Base Folder path (e.g. C:\Projects\MyApp)..."
+                style={{ ...inputStyle, fontSize: 11, padding: '5px 8px', backgroundColor: theme.surfaceBg }}
+              />
+              {folderPathDraft.trim() && (
+                <button
+                  type="button"
+                  onClick={() => commitBaseFolderDraft(folderPathDraft)}
+                  style={{
+                    border: 'none',
+                    borderRadius: 6,
+                    padding: '0 9px',
+                    backgroundColor: '#22d3ee',
+                    color: '#042f2e',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                  }}
+                >
+                  Link
+                </button>
+              )}
+            </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
               <div style={{ fontSize: 10.5, color: theme.textMuted, wordBreak: 'break-all' }}>
                 Root: <code style={{ color: theme.textSecondary }}>{baseFolder}</code>
               </div>
+              {diskStatus.checked && !diskStatus.rootExists && (
+                <div
+                  style={{
+                    padding: '5px 7px',
+                    borderRadius: 6,
+                    backgroundColor: 'rgba(244, 63, 94, 0.14)',
+                    border: '1px solid rgba(251, 113, 133, 0.45)',
+                    color: '#fda4af',
+                    fontSize: 10.5,
+                  }}
+                >
+                  Linked folder not found on disk — click Change or Auto to relink.
+                </div>
+              )}
               {(() => {
                 const rootLbl = graph.nodes[graph.rootIds[0]]?.label.trim().toLowerCase() ?? '';
                 const linkedBase = baseFolder.replace(/[\\/]+$/, '').split(/[\\/]/).pop()?.toLowerCase() ?? '';
@@ -982,40 +1108,313 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }
                 return null;
               })()}
-              {installedApps.some((a) => a.id === 'antigravity') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetId =
-                      node.kind === 'folder' || node.kind === 'root'
-                        ? nodeId
-                        : (node.parentId ?? graph.rootIds[0]);
-                    onOpenWith('antigravity', targetId, true);
-                  }}
-                  title="Open this folder (or project root) directly in a new Antigravity IDE workspace window"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                    padding: '6px 9px',
-                    borderRadius: 7,
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    backgroundColor: 'rgba(56, 189, 248, 0.12)',
-                    color: '#38bdf8',
-                    fontSize: 11.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  <FolderOpen size={13} />
-                  <span>
-                    {node.kind === 'folder' || node.kind === 'root'
-                      ? `Open "${node.label}" in Antigravity IDE`
-                      : 'Open Project Folder in Antigravity IDE'}
-                  </span>
-                </button>
-              )}
+              {(() => {
+                let rootAncestorId = nodeId;
+                while (graph.nodes[rootAncestorId]?.parentId) {
+                  rootAncestorId = graph.nodes[rootAncestorId].parentId!;
+                }
+                const useRootScope = openTargetScope === 'root' || node.kind === 'root';
+                const openTargetNodeId = useRootScope ? (rootAncestorId || graph.rootIds[0]) : nodeId;
+                const openAsFolder = useRootScope || node.kind === 'folder';
+                const contextAvailable = !diskStatus.checked || diskStatus.exists;
+                const targetDisplayLabel = useRootScope
+                  ? 'Project Folder'
+                  : contextAvailable
+                    ? `"${node.label}"`
+                    : 'Nearest Folder';
+                const disabled = diskStatus.checked && !diskStatus.rootExists;
+                const contextPathHint = useRootScope
+                  ? baseFolder
+                  : diskStatus.resolvedPath || baseFolder;
+
+                return (
+                  <div style={{ position: 'relative' }} onClick={(e) => e.stopPropagation()}>
+                    <div style={{ display: 'flex', alignItems: 'stretch', gap: 0 }}>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => {
+                          if (!preferredApp) {
+                            setAppPickerOpen((o) => !o);
+                            return;
+                          }
+                          onOpenWith(preferredApp.id, openTargetNodeId, openAsFolder);
+                        }}
+                        title={
+                          disabled
+                            ? 'Linked base folder does not exist on disk'
+                            : preferredApp
+                              ? `Open ${contextPathHint} in ${preferredApp.name}`
+                              : 'Choose an app to open with'
+                        }
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 6,
+                          padding: '6px 9px',
+                          borderRadius: '7px 0 0 7px',
+                          border: '1px solid rgba(56, 189, 248, 0.45)',
+                          borderRight: 'none',
+                          backgroundColor: 'rgba(56, 189, 248, 0.12)',
+                          color: '#38bdf8',
+                          fontSize: 11.5,
+                          fontWeight: 700,
+                          cursor: disabled ? 'not-allowed' : 'pointer',
+                          opacity: disabled ? 0.45 : 1,
+                        }}
+                      >
+                        {preferredApp?.kind === 'terminal' ? (
+                          <Terminal size={13} style={{ flexShrink: 0 }} />
+                        ) : (
+                          <ExternalLink size={13} style={{ flexShrink: 0 }} />
+                        )}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {preferredApp
+                            ? `Open ${targetDisplayLabel} in ${preferredApp.name}`
+                            : 'Choose Open With App...'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setAppPickerOpen((o) => !o)}
+                        title="Choose which app to open with"
+                        aria-label="Choose Open With app"
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          padding: '0 8px',
+                          borderRadius: '0 7px 7px 0',
+                          border: '1px solid rgba(56, 189, 248, 0.45)',
+                          backgroundColor: appPickerOpen
+                            ? 'rgba(56, 189, 248, 0.24)'
+                            : 'rgba(56, 189, 248, 0.16)',
+                          color: '#38bdf8',
+                          cursor: disabled ? 'not-allowed' : 'pointer',
+                          opacity: disabled ? 0.45 : 1,
+                        }}
+                      >
+                        <ChevronDown size={13} />
+                      </button>
+                    </div>
+
+                    {appPickerOpen && (
+                      <div
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          top: 'calc(100% + 5px)',
+                          zIndex: 45,
+                          borderRadius: 9,
+                          backgroundColor: theme.surfaceBg,
+                          border: `1px solid ${theme.surfaceBorder}`,
+                          boxShadow: '0 16px 36px rgba(0, 0, 0, 0.5)',
+                          padding: 6,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 4,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 4,
+                            padding: '2px 4px 5px',
+                            borderBottom: `1px solid ${theme.surfaceBorder}`,
+                          }}
+                        >
+                          <span style={{ fontSize: 10, fontWeight: 700, color: theme.textMuted, textTransform: 'uppercase' }}>
+                            Context
+                          </span>
+                          <div style={{ display: 'flex', gap: 3 }}>
+                            {(
+                              [
+                                { id: 'context', label: 'Selected Node' },
+                                { id: 'root', label: 'Project Root' },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => onSetOpenTargetScope(opt.id)}
+                                style={{
+                                  padding: '2px 6px',
+                                  borderRadius: 5,
+                                  border: `1px solid ${
+                                    openTargetScope === opt.id
+                                      ? 'rgba(56, 189, 248, 0.6)'
+                                      : theme.surfaceBorder
+                                  }`,
+                                  backgroundColor:
+                                    openTargetScope === opt.id
+                                      ? 'rgba(56, 189, 248, 0.14)'
+                                      : theme.surfaceElevated,
+                                  color:
+                                    openTargetScope === opt.id ? '#38bdf8' : theme.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div
+                          style={{
+                            maxHeight: 210,
+                            overflowY: 'auto',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 2,
+                          }}
+                        >
+                          {installedApps.map((app) => {
+                            const active = preferredApp?.id === app.id;
+                            return (
+                              <div
+                                key={app.id}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setAppPickerOpen(false);
+                                    onSelectPreferredApp(app.id, openTargetNodeId, openAsFolder);
+                                  }}
+                                  style={{
+                                    flex: 1,
+                                    minWidth: 0,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: 6,
+                                    padding: '5px 7px',
+                                    borderRadius: 6,
+                                    border: 'none',
+                                    backgroundColor: active
+                                      ? 'rgba(56, 189, 248, 0.14)'
+                                      : 'transparent',
+                                    color: active ? '#38bdf8' : theme.textPrimary,
+                                    fontSize: 11.5,
+                                    fontWeight: active ? 700 : 500,
+                                    cursor: 'pointer',
+                                    textAlign: 'left',
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      gap: 6,
+                                      minWidth: 0,
+                                    }}
+                                  >
+                                    {app.kind === 'terminal' ? (
+                                      <Terminal size={11} style={{ color: '#34d399', flexShrink: 0 }} />
+                                    ) : (
+                                      <ExternalLink
+                                        size={11}
+                                        style={{ color: active ? '#38bdf8' : '#22d3ee', flexShrink: 0 }}
+                                      />
+                                    )}
+                                    <span
+                                      style={{
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {app.name}
+                                    </span>
+                                  </span>
+                                  <span style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                                    <span
+                                      style={{
+                                        fontSize: 9.5,
+                                        textTransform: 'uppercase',
+                                        color: theme.textMuted,
+                                      }}
+                                    >
+                                      {app.kind}
+                                    </span>
+                                    {active && <Check size={11} style={{ color: '#38bdf8' }} />}
+                                  </span>
+                                </button>
+                                {app.isCustom && (
+                                  <button
+                                    type="button"
+                                    title={`Remove custom app "${app.name}"`}
+                                    onClick={() => onRemoveCustomApp(app.id)}
+                                    style={{
+                                      border: 'none',
+                                      background: 'transparent',
+                                      color: theme.textMuted,
+                                      cursor: 'pointer',
+                                      padding: 3,
+                                      display: 'flex',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppPickerOpen(false);
+                            void onPickCustomApp(openTargetNodeId, openAsFolder);
+                          }}
+                          style={{
+                            marginTop: 2,
+                            borderTop: `1px solid ${theme.surfaceBorder}`,
+                            padding: '6px 7px 4px',
+                            borderLeft: 'none',
+                            borderRight: 'none',
+                            borderBottom: 'none',
+                            backgroundColor: 'transparent',
+                            color: '#22d3ee',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            textAlign: 'left',
+                          }}
+                        >
+                          <Plus size={12} />
+                          <span>Browse Other App on Computer...</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1083,7 +1482,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
 
           {/* Create Folder/File on Disk if linked to a real Base Folder & not on disk yet */}
-          {baseFolder && diskStatus.checked && !diskStatus.exists && (
+          {baseFolder && diskStatus.checked && !diskStatus.exists && diskStatus.rootExists && (
             <button
               type="button"
               disabled={creatingDisk}
@@ -1110,58 +1509,20 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 cursor: creatingDisk ? 'wait' : 'pointer',
               }}
             >
-              {node.kind === 'folder' ? <FolderPlus size={13} /> : <FilePlus2 size={13} />}
+              {node.kind === 'folder' || node.childrenIds.length > 0 ? (
+                <FolderPlus size={13} />
+              ) : (
+                <FilePlus2 size={13} />
+              )}
               <span>
                 {creatingDisk
                   ? 'Creating...'
-                  : node.kind === 'folder'
+                  : node.kind === 'folder' || node.childrenIds.length > 0
                     ? 'Create Real Folder on Disk'
                     : 'Create File on Disk'}
               </span>
             </button>
           )}
-
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-            {installedApps.map((app) => {
-              const enabled = Boolean(baseFolder && (!diskStatus.checked || diskStatus.exists));
-              return (
-                <button
-                  key={app.id}
-                  type="button"
-                  disabled={!enabled}
-                  onClick={() => onOpenWith(app.id, nodeId)}
-                  title={
-                    !baseFolder
-                      ? 'Link a Base Folder first'
-                      : !diskStatus.exists && diskStatus.checked
-                        ? 'Create folder/file on disk first'
-                        : `Open "${node.label}" in ${app.name}`
-                  }
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '4px 8px',
-                    borderRadius: 7,
-                    border: `1px solid ${enabled ? theme.surfaceBorder : 'transparent'}`,
-                    backgroundColor: theme.surfaceBg,
-                    color: enabled ? theme.textPrimary : theme.textMuted,
-                    fontSize: 11,
-                    fontWeight: 600,
-                    cursor: enabled ? 'pointer' : 'not-allowed',
-                    opacity: enabled ? 1 : 0.45,
-                  }}
-                >
-                  {app.kind === 'terminal' ? (
-                    <Terminal size={11} style={{ color: '#34d399' }} />
-                  ) : (
-                    <ExternalLink size={10} style={{ color: palette.accent }} />
-                  )}
-                  <span>{app.name}</span>
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         {/* Kind & Branch Color */}
@@ -1331,7 +1692,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               marginBottom: 6,
             }}
           >
-            Deterministic Path
+            Node Path
           </div>
           <div
             style={{
@@ -1358,17 +1719,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <button
               type="button"
               onClick={copyPath}
-              title={diskStatus.resolvedPath ? 'Copy full disk path' : 'Copy deterministic path'}
+              title={
+                copiedPath
+                  ? 'Copied!'
+                  : diskStatus.resolvedPath
+                    ? 'Copy full disk path'
+                    : 'Copy node path'
+              }
               style={{
                 background: 'transparent',
                 border: 'none',
-                color: theme.textMuted,
+                color: copiedPath ? '#34d399' : theme.textMuted,
                 cursor: 'pointer',
                 padding: 3,
                 flexShrink: 0,
               }}
             >
-              <Copy size={12} />
+              {copiedPath ? <Check size={12} /> : <Copy size={12} />}
             </button>
           </div>
         </div>

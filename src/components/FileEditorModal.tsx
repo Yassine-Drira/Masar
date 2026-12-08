@@ -205,19 +205,29 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
     ]).has(ext);
   }, [node?.extension, node?.label]);
 
+  const graphRef = useRef(graph);
+  graphRef.current = graph;
+  const draftContentRef = useRef(draftContent);
+  draftContentRef.current = draftContent;
+  const isCodeFileRef = useRef(isCodeFile);
+  isCodeFileRef.current = isCodeFile;
+
   useEffect(() => {
     if (!isOpen || !node) return;
     let cancelled = false;
+    const activeGraph = graphRef.current;
+    const activeDraft = draftContentRef.current;
     setIsBinary(false);
     setStatusMsg(null);
-    setViewMode(isCodeFile ? 'source' : 'live');
+    setViewMode(isCodeFileRef.current ? 'source' : 'live');
     setDepQuery('');
     setDepPickerOpen(false);
     setPdfModalOpen(false);
     setLightboxSrc(null);
 
     if (!baseFolder) {
-      const seed = draftContent !== undefined ? draftContent : buildStarterFileContent(node, graph);
+      const seed =
+        activeDraft !== undefined ? activeDraft : buildStarterFileContent(node, activeGraph);
       setContent(seed);
       setInitialContent(seed);
       setDiskExists(false);
@@ -244,7 +254,10 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           setLoading(false);
           if (data.error) {
             setStatusMsg(data.error);
-            const fallback = draftContent !== undefined ? draftContent : buildStarterFileContent(node, graph);
+            const fallback =
+              activeDraft !== undefined
+                ? activeDraft
+                : buildStarterFileContent(node, activeGraph);
             setContent(fallback);
             setInitialContent(fallback);
             return;
@@ -260,11 +273,11 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
           const loaded =
             data.exists && typeof data.content === 'string' && data.content.length > 0
               ? data.content
-              : draftContent !== undefined
-                ? draftContent
+              : activeDraft !== undefined
+                ? activeDraft
                 : data.exists
                   ? data.content ?? ''
-                  : buildStarterFileContent(node, graph);
+                  : buildStarterFileContent(node, activeGraph);
           setContent(loaded);
           setInitialContent(data.exists ? data.content ?? '' : loaded);
         }
@@ -272,7 +285,8 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
       .catch(() => {
         if (!cancelled) {
           setLoading(false);
-          const fallback = draftContent !== undefined ? draftContent : buildStarterFileContent(node, graph);
+          const fallback =
+            activeDraft !== undefined ? activeDraft : buildStarterFileContent(node, activeGraph);
           setContent(fallback);
           setInitialContent(fallback);
         }
@@ -281,7 +295,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [baseFolder, draftContent, graph, isCodeFile, isOpen, node]);
+  }, [baseFolder, isOpen, node?.id]);
 
   const blocks = useMemo(() => parseDocumentBlocks(content), [content]);
 
@@ -777,7 +791,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
               <button
                 type="button"
                 onClick={() => setPdfModalOpen((o) => !o)}
-                title="Export full document + screenshots to PDF (Obsidian style)"
+                title="Export document to PDF"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -1042,7 +1056,7 @@ export const FileEditorModal: React.FC<FileEditorModalProps> = ({
             <div style={{ margin: 'auto', fontSize: 13, color: theme.textMuted }}>Loading file...</div>
           ) : isBinary ? (
             <div style={{ margin: 'auto', textAlign: 'center', color: theme.textSecondary, fontSize: 13 }}>
-              Binary file detected — open with an external app from the Inspector panel.
+              Binary file detected — inline editing is available for text and Markdown files.
             </div>
           ) : viewMode === 'reading' ? (
             <div

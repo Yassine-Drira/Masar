@@ -74,7 +74,7 @@ export function buildScaffoldEntries(
     const node = graph.nodes[id];
     if (!node || node.depth === 0) continue;
     const key = node.path.join('/');
-    const isDir = node.kind === 'folder';
+    const isDir = node.kind === 'folder' || node.childrenIds.length > 0;
     if (isDir) {
       entries.push({ nodePath: node.path, kind: 'folder' });
     } else {

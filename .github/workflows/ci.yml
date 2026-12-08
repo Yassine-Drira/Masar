@@ -39,4 +39,5 @@ jobs:
         run: |
           npm run build:cli
           node dist-cli/cli.mjs --repo . --view architecture --to json --out /tmp/masar-smoke.json
-          node -e "const d = JSON.parse(require('fs').readFileSync('/tmp/masar-smoke.json','utf8')); if (!d.graph?.stats?.totalNodes) process.exit(1); console.log('CLI smoke OK:', d.graph.stats.totalNodes, 'nodes');"
+          node -e "const d = JSON.parse(require('fs').readFileSync('/tmp/masar-smoke.json','utf8')); const n = d.stats?.totalNodes ?? d.graph?.stats?.totalNodes; if (!n) process.exit(1); console.log('CLI smoke OK:', n, 'nodes');"
+

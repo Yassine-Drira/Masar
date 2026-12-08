@@ -103,8 +103,15 @@ export interface LayoutEdge {
 export interface InstalledApp {
   id: string;
   name: string;
-  kind: 'ide' | 'notes' | 'terminal' | 'system';
+  kind: 'ide' | 'notes' | 'terminal' | 'system' | 'custom';
   bin: string;
+  isCustom?: boolean;
+}
+
+export interface OpenWithPreferences {
+  preferredAppId: string;
+  openTargetScope: 'context' | 'root';
+  customApps: InstalledApp[];
 }
 
 export interface GraphLayout {

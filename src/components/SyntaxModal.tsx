@@ -115,7 +115,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <BookOpen size={17} style={{ color: '#38bdf8' }} />
             <h2 style={{ margin: 0, fontSize: 15, fontWeight: 700, color: theme.textPrimary }}>
-              Syntax &amp; AI Map Graph Skill
+              Syntax Guide
             </h2>
           </div>
 
@@ -167,7 +167,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
                 }}
               >
                 <Sparkles size={12} />
-                <span>AI Skill (map-graph)</span>
+                <span>Skill Prompt</span>
               </button>
             </div>
 
@@ -190,8 +190,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
         {tab === 'syntax' ? (
           <div style={{ padding: 18, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
             <p style={{ margin: 0, fontSize: 13, color: theme.textSecondary, lineHeight: 1.55 }}>
-              Masar deterministically compiles any structured text into identical node IDs,
-              mnemonic indices, branch colors, and layout coordinates every single time.
+              Converts structured text into node hierarchies, indices, branch colors, and layouts.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
@@ -258,9 +257,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
               }}
             >
               <span style={{ fontSize: 12.5, color: theme.textSecondary, lineHeight: 1.45 }}>
-                Copy this skill prompt into any AI assistant (or use your installed{' '}
-                <code>masar-graph</code> skill) to convert raw notes, codebases, or docs into Masar
-                syntax.
+                Copy this skill prompt to convert raw notes, codebases, or docs into Masar syntax.
               </span>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -282,7 +279,7 @@ export const SyntaxModal: React.FC<SyntaxModalProps> = ({ theme, isOpen, onClose
                   }}
                 >
                   {copied ? <Check size={13} /> : <Copy size={13} />}
-                  <span>{copied ? 'Copied Prompt' : 'Copy AI Skill Prompt'}</span>
+                  <span>{copied ? 'Copied Prompt' : 'Copy Skill Prompt'}</span>
                 </button>
                 <button
                   type="button"

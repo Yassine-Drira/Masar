@@ -39,3 +39,4 @@ npm run build:cli
 1. **Determinism**: Identical source text must always compile into identical node IDs (`fnv1aHash`) and overlap-free coordinates.
 2. **Test Stress Bounds**: Layout changes should pass `tests/edgeCases.test.ts` (including 320-sibling fanout collision checks).
 3. **Zero Tracking / Local-First**: Never add external telemetry, SaaS callbacks, or network dependencies to core parsing/layout/export flows.
+
